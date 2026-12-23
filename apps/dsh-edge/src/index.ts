@@ -10,6 +10,7 @@ import {
   resolveOwnerSession,
   unauthorizedResponse,
 } from './auth.ts'
+import { handleMcpLoginRoute } from './mcp-login.ts'
 import {
   EdgeHttpError,
   MAX_WORKSPACE_EXEC_BODY_BYTES,
@@ -85,6 +86,9 @@ export default {
 
       const authResponse = await handleOwnerAuthRoute(request, auth)
       if (authResponse !== undefined) return authResponse
+
+      const mcpLoginResponse = await handleMcpLoginRoute(request, auth)
+      if (mcpLoginResponse !== undefined) return mcpLoginResponse
 
       const ownerSession = await resolveOwnerSession(request, auth)
       if (url.pathname === '/') {

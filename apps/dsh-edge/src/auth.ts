@@ -7,7 +7,7 @@ import { DSH_EDGE_UPGRADE_COMMAND } from './release.ts'
 const LOCAL_COOKIE_NAME = 'dsh_edge_owner'
 const SECURE_COOKIE_NAME = '__Host-dsh_edge_owner'
 const COOKIE_VERSION = 'v1'
-const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60
+export const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60
 const MAX_LOGIN_BODY_BYTES = 4_096
 const MIN_ACCESS_KEY_BYTES = 32
 const MAX_ACCESS_KEY_BYTES = 512
@@ -53,7 +53,13 @@ export async function handleOwnerAuthRoute(
   const url = new URL(request.url)
 
   if (request.method === 'GET' && url.pathname === '/login') {
-    return loginPageResponse(await isOwnerAuthenticated(request, config))
+    const mcpError = url.searchParams.get('mcpError')
+    const error = mcpError === 'not_admin'
+      ? 'That AI Kit Studio account is not a Studio admin yet. Ask the owner, or use the owner access key below.'
+      : mcpError === null
+        ? undefined
+        : 'AI Kit Studio sign-in did not finish. Try again, or use the owner access key below.'
+    return loginPageResponse(await isOwnerAuthenticated(request, config), error)
   }
 
   if (request.method === 'GET' && url.pathname === '/api/auth/session') {
@@ -170,7 +176,7 @@ export function unauthorizedResponse(): Response {
   return response
 }
 
-async function createSessionCookie(
+export async function createSessionCookie(
   config: OwnerAuthConfig,
   expiresAt: number,
   secure: boolean,
@@ -308,6 +314,9 @@ function loginPage(error?: string): string {
       <p class="lede">Sign in once to open the full DeepSeek Harness Web editor on Cloudflare. This browser stays signed in for 30 days.</p>
     </header>
     ${error === undefined ? '' : `<p class="error" role="alert">${error}</p>`}
+    <a class="button" href="/api/auth/mcp/start">Continue with AI Kit Studio</a>
+    <p class="hint center">Use your signed-in Studio account — no key to copy.</p>
+    <div class="or" role="separator" aria-label="or"><span>or use the owner access key</span></div>
     <form method="post" action="/api/auth/login">
       <label for="access-key">Owner access key</label>
       <input id="access-key" name="accessKey" type="password" autocomplete="current-password" autocapitalize="off" spellcheck="false" enterkeyhint="go" aria-describedby="access-key-help" placeholder="Paste your saved key" required autofocus>
@@ -376,6 +385,9 @@ function pageStyles(): string {
     input::placeholder { color: #7f8cab; }
     input:focus-visible { border-color: #7da4ff; outline: 2px solid #7da4ff; outline-offset: 2px; }
     .hint { margin: .55rem 0 0; color: #9ca9c6; font-size: .8rem; line-height: 1.5; }
+    .center { text-align: center; }
+    .or { display: flex; align-items: center; gap: .75rem; margin: 1.15rem 0 -.25rem; color: #7f8cab; font-size: .75rem; }
+    .or::before, .or::after { content: ""; flex: 1; height: 1px; background: #273250; }
     button, .button { display: inline-block; width: 100%; margin-top: 1rem; padding: .8rem 1rem; border: 0; border-radius: .65rem; background: linear-gradient(135deg, #8eb4ff, #5a87ff); color: #071022; font: inherit; font-weight: 750; text-align: center; text-decoration: none; cursor: pointer; outline-offset: 2px; }
     button:hover, .button:hover { filter: brightness(1.08); }
     button:focus-visible, .button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px solid #9dbbff; outline-offset: 2px; }

@@ -42,6 +42,8 @@ describe('single-owner authentication', () => {
     expect(body).toContain('Welcome back.')
     expect(body).toContain('This is not your DeepSeek API key')
     expect(body).toContain('Back to AI Kit Studio')
+    expect(body).toContain('Continue with AI Kit Studio')
+    expect(body).toContain('href="/api/auth/mcp/start"')
     expect(body).toContain('aria-describedby="access-key-help"')
     // A lost key is recoverable only from the installer, so the page says how.
     // On the deployment's own release channel, so a prerelease gets the installer that has the reset.
@@ -57,6 +59,12 @@ describe('single-owner authentication', () => {
     expect(response.status).toBe(401)
     expect(response.headers.has('set-cookie')).toBe(false)
     expect(await response.text()).toContain('The access key is not valid.')
+  })
+
+  it('explains an AI Kit Studio MCP sign-in refusal on the login page', async () => {
+    const response = await route(new Request('https://edge.example/login?mcpError=not_admin'))
+    expect(response.status).toBe(200)
+    expect(await response.text()).toContain('is not a Studio admin yet')
   })
 
   it('sets a secure signed cookie and accepts it until it expires', async () => {
