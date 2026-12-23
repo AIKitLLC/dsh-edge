@@ -790,6 +790,15 @@ export class EdgeSessionStore {
     if (mcpSummary !== undefined) {
       this.context.systemPrompt.section({ name: 'mcp-servers', order: 50, text: mcpSummary })
     }
+    this.context.systemPrompt.section({
+      name: 'aikit-studio-integration',
+      order: 49,
+      text: `AI Kit Studio integration:
+- The MCP server "aikit-studio" exposes AI Kit Studio. When it is connected, its tools appear either directly as mcp__aikit-studio__studio_get_started, mcp__aikit-studio__studio_search and mcp__aikit-studio__studio_execute, or through mcp_search and mcp_call in meta-tool mode.
+- Start with studio_get_started once. Use studio_search to find the exact operation and input schema, then studio_execute with { tool, arguments } to run it. Studio calls that change data require the user's approval; never bypass that step.
+- Studio automations are AI Kit Studio Schedules. Use studio_search for "schedules", then studio_execute with get_schedules_list, get_schedules_id or get_schedules_id_history to inspect them, and post_schedules_create, put_schedules_id or post_schedules_id_test to create, update or test them. Prefer these Studio tools over DSH's local schedule_* tools when the user is asking about Studio automations.
+- Files under /workspace are the editable workspace for this DSH Cloud session. Use the normal file tools for changes and tell the user which paths changed.`,
+    })
     // Each session's working directory: a durable `working-directory/change`
     // event, the current directory in the model's user context, and the
     // directory every file tool resolves against. The fallback is the Edge's
