@@ -20,7 +20,11 @@
  *    as a static asset, and its only visitor is the cookie-authenticated owner
  *    (the Durable Object refuses everyone else), so the shell declares the owner
  *    baseline; without it the Web client hides every action it gates.
- * 3. Owner-session guard. An owner-authentication 401 on a same-origin API
+ * 3. Model onboarding. The API-key onboarding dialog is explicit rather than
+ *    automatic: the owner can inspect the workspace first and chooses when to
+ *    open Select model / Settings -> Models. The provider setup remains
+ *    available through those controls.
+ * 4. Owner-session guard. An owner-authentication 401 on a same-origin API
  *    call sends the shell to `/login` instead of leaving a dead session.
  */
 
@@ -29,6 +33,7 @@ export const WEB_SHELL_HEAD_SCRIPT = `(() => {
   const transport = globalThis.__DSH_TRANSPORT__
   globalThis.__DSH_TRANSPORT__ = { ...(transport ?? {}), ownsHost: true }
   globalThis.__DSH_REMOTE_ACCESS__ = { type: 'baseline', owner: true }
+  globalThis.__DSH_MODELS_ONBOARDING__ = { credentialOnboarding: false }
   const originalFetch = window.fetch.bind(window)
   let redirecting = false
   window.fetch = async (...args) => {
@@ -53,6 +58,9 @@ export const OWNER_HOST_DECLARATION = /globalThis\.__DSH_TRANSPORT__ = \{ \.\.\.
 
 /** Regex the standalone verifier uses to prove the assembled shell declares the owner's access baseline. */
 export const OWNER_ACCESS_DECLARATION = /globalThis\.__DSH_REMOTE_ACCESS__ = \{ type: 'baseline', owner: true \}/u
+
+/** Regex the standalone verifier uses to prove automatic credential onboarding is opt-in. */
+export const MODELS_ONBOARDING_DECLARATION = /globalThis\.__DSH_MODELS_ONBOARDING__ = \{ credentialOnboarding: false \}/u
 
 /**
  * Inject the head script at the top of `<head>` (or before everything when the
