@@ -23,6 +23,7 @@ import {
 
 export const STUDIO_MCP_DISCOVERY_URL = 'https://studio-api.ai-kit.net/mcp'
 export const STUDIO_MCP_API_URL = 'https://studio-api.ai-kit.net/mcp/v2'
+export const STUDIO_MCP_SERVER_NAME = 'aikit-studio'
 export const STUDIO_MCP_LOGIN_PATH = '/api/auth/mcp/start'
 export const STUDIO_MCP_CALLBACK_PATH = '/api/auth/mcp/callback'
 
@@ -49,9 +50,26 @@ export interface SealedPendingLogin {
   expiresAt: number
 }
 
+/** The Studio MCP grant and endpoint metadata handed to the owner Durable Object. */
+export interface StudioMcpConnectionInput {
+  serverName: string
+  url: string
+  accessToken: string
+  refreshToken?: string
+  expiresAt?: number
+  tokenEndpoint: string
+  client: OAuthClient
+  resource: string
+}
+
+export type PersistStudioMcpConnection = (
+  connection: StudioMcpConnectionInput,
+) => Promise<{ status?: string; toolCount?: number; lastError?: string } | void>
+
 export async function handleMcpLoginRoute(
   request: Request,
   config: OwnerAuthConfig,
+  persistStudioConnection?: PersistStudioMcpConnection,
 ): Promise<Response | undefined> {
   const url = new URL(request.url)
   if (url.pathname !== STUDIO_MCP_LOGIN_PATH && url.pathname !== STUDIO_MCP_CALLBACK_PATH) {
@@ -63,7 +81,7 @@ export async function handleMcpLoginRoute(
   try {
     return url.pathname === STUDIO_MCP_LOGIN_PATH
       ? await beginStudioMcpLogin(request, config)
-      : await finishStudioMcpLogin(request, config)
+      : await finishStudioMcpLogin(request, config, persistStudioConnection)
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     console.warn('dsh-edge: AI Kit Studio MCP login failed:', message.slice(0, 300))
@@ -111,7 +129,11 @@ async function beginStudioMcpLogin(request: Request, config: OwnerAuthConfig): P
   return response
 }
 
-async function finishStudioMcpLogin(request: Request, config: OwnerAuthConfig): Promise<Response> {
+async function finishStudioMcpLogin(
+  request: Request,
+  config: OwnerAuthConfig,
+  persistStudioConnection?: PersistStudioMcpConnection,
+): Promise<Response> {
   const url = new URL(request.url)
   const secure = url.protocol === 'https:'
   const pendingValue = readCookie(request.headers.get('cookie'), pendingCookieName(secure))
@@ -167,6 +189,37 @@ async function finishStudioMcpLogin(request: Request, config: OwnerAuthConfig): 
     return loginFailureResponse(url, 'not_admin', true)
   }
 
+  if (persistStudioConnection !== undefined) {
+    let connection: Awaited<ReturnType<PersistStudioMcpConnection>>
+    try {
+      connection = await persistStudioConnection({
+        serverName: STUDIO_MCP_SERVER_NAME,
+        url: STUDIO_MCP_API_URL,
+        accessToken: tokens.accessToken,
+        ...(tokens.refreshToken === undefined ? {} : { refreshToken: tokens.refreshToken }),
+        ...(tokens.expiresAt === undefined ? {} : { expiresAt: tokens.expiresAt }),
+        tokenEndpoint: sealed.tokenEndpoint,
+        client: sealed.client,
+        resource: sealed.resource,
+      })
+    } catch (error) {
+      console.warn('dsh-edge: AI Kit Studio MCP connection setup failed:', error instanceof Error ? error.message.slice(0, 200) : 'unknown')
+      return loginFailureResponse(url, 'integration', true)
+    }
+    if (connection !== undefined && connection.status !== undefined && connection.status !== 'connected') {
+      console.warn('dsh-edge: AI Kit Studio MCP saved but not connected:', {
+        status: connection.status,
+        toolCount: connection.toolCount ?? 0,
+        lastError: connection.lastError?.slice(0, 200),
+      })
+    } else if (connection !== undefined) {
+      console.log('dsh-edge: AI Kit Studio MCP connected:', {
+        status: connection.status ?? 'connected',
+        toolCount: connection.toolCount ?? 0,
+      })
+    }
+  }
+
   const expiresAt = Math.floor(Date.now() / 1_000) + SESSION_TTL_SECONDS
   const ownerCookie = await createSessionCookie(config, expiresAt, secure)
   const headers = new Headers({
@@ -217,7 +270,7 @@ function findStudioAdminFlag(value: unknown, depth = 0): boolean | undefined {
 
 function loginFailureResponse(
   url: URL,
-  reason: 'failed' | 'not_admin' | 'expired' | 'cancelled' | 'exchange' | 'identity',
+  reason: 'failed' | 'not_admin' | 'expired' | 'cancelled' | 'exchange' | 'identity' | 'integration',
   clearPending: boolean,
 ): Response {
   const headers = new Headers({

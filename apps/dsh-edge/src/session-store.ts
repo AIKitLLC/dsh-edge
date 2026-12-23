@@ -2,6 +2,7 @@
 
 import { MarkdownCopyBudget } from './edge-markdown-copy.ts'
 import { EdgeToolResults } from './edge-tool-results.ts'
+import type { StudioMcpConnectionInput } from './mcp-login.ts'
 
 import { EdgeSchedule } from './schedule-store.ts'
 import { Context, Service as CordisService } from '@deepseek-ai/cordis'
@@ -1710,6 +1711,41 @@ export class EdgeSessionStore {
     await this.ready
     const resolved = await this.context.credentials.resolve(this.mcpCredentialRef(serverName))
     return resolved?.value
+  }
+
+  /**
+   * Persist the Studio MCP OAuth grant from the login callback and make sure
+   * its connector exists, without reserializing other OAuth connectors.
+   */
+  async saveStudioMcpConnection(input: StudioMcpConnectionInput): Promise<void> {
+    await this.ready
+    const servers = await this.doStorage.get<EdgeMcpServerConfig[]>(EdgeSessionStore.MCP_STORAGE_KEY) ?? []
+    const index = servers.findIndex(s => s.serverName === input.serverName)
+    const existing = index === -1 ? undefined : servers[index]
+    const next: EdgeMcpServerConfig = {
+      ...existing,
+      serverName: input.serverName,
+      url: input.url,
+      auth: { type: 'oauth' },
+      toolPolicy: existing?.toolPolicy ?? { mode: 'approve_all' },
+    }
+    if (index === -1) servers.push(next)
+    else servers[index] = next
+    await this.doStorage.put(EdgeSessionStore.MCP_STORAGE_KEY, servers)
+    this.mcpToolManager?.invalidateConfigCache()
+    await this.context.credentials.set(this.mcpCredentialRef(input.serverName), input.accessToken)
+    const refreshKey = `dsh-edge:mcp-refresh:${input.serverName}`
+    if (input.refreshToken !== undefined || input.expiresAt !== undefined) {
+      await this.doStorage.put(refreshKey, {
+        refreshToken: input.refreshToken ?? '',
+        expiresAt: input.expiresAt,
+        tokenEndpoint: input.tokenEndpoint,
+        client: input.client,
+        resource: input.resource,
+      })
+    } else {
+      await this.doStorage.delete(refreshKey)
+    }
   }
 
   /** Describe all registered settings namespaces with redacted secrets. */

@@ -38,6 +38,7 @@ import { SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
 import { normalizeSessionTitle } from '@deepseek-ai/dsh-session-title'
 import { DurableObject } from 'cloudflare:workers'
 import { OWNER_SESSION_EXPIRY_HEADER } from './auth.ts'
+import type { StudioMcpConnectionInput } from './mcp-login.ts'
 import { CONTAINER_MAX_CONCURRENT_COMMANDS, ContainerActivity } from './container-activity.ts'
 import { resolveEdgeRuntimeBackends } from './runtime-backends.ts'
 import { LIGHT_SHELL_COMMANDS, routeBashCommand } from './bash-routing.ts'
@@ -474,6 +475,29 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     // HTTP/alarm wakes must also reconnect hibernation-restored Remote carriers.
     // Otherwise an open socket can outlive all its process-local stream pumps.
     this.closeExpiredDownlinks()
+  }
+
+  /** Called only by the MCP login callback after the Studio admin check passed. */
+  async attachStudioMcpConnection(
+    input: StudioMcpConnectionInput,
+  ): Promise<{ status: string; toolCount: number; lastError?: string }> {
+    await this.sessions.saveStudioMcpConnection(input)
+    try {
+      const result = await this.sessions.syncMcpServer(input.serverName)
+      const server = (await this.sessions.getMcpServers()).find(s => s.serverName === input.serverName)
+      return {
+        status: server?.status ?? 'connected',
+        toolCount: server?.toolCount ?? result.toolCount,
+        ...(server?.lastError === undefined ? {} : { lastError: server.lastError }),
+      }
+    } catch (error) {
+      const server = (await this.sessions.getMcpServers()).find(s => s.serverName === input.serverName)
+      return {
+        status: server?.status ?? 'error',
+        toolCount: server?.toolCount ?? 0,
+        lastError: server?.lastError ?? (error instanceof Error ? error.message : 'Studio MCP probe failed'),
+      }
+    }
   }
 
   /** Serve session routes forwarded by the entry Worker. */

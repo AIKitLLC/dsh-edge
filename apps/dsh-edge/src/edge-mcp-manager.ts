@@ -161,6 +161,7 @@ async function resolveAuth(config: EdgeMcpServerConfig, ctx?: Context, storage?:
         expiresAt?: number
         tokenEndpoint: string
         client: { clientId: string; clientSecret?: string }
+        resource?: string
       }>(MCP_REFRESH_PREFIX + config.serverName)
       if (refreshData !== undefined && refreshData.expiresAt !== undefined && Date.now() > refreshData.expiresAt - 120_000) {
         if (!refreshData.refreshToken) {
@@ -171,7 +172,7 @@ async function resolveAuth(config: EdgeMcpServerConfig, ctx?: Context, storage?:
           return { type: 'none' }
         } else try {
           const { refreshToken } = await import('./edge-mcp-oauth.ts')
-          const tokens = await refreshToken(refreshData.tokenEndpoint, refreshData.client, refreshData.refreshToken, config.url)
+          const tokens = await refreshToken(refreshData.tokenEndpoint, refreshData.client, refreshData.refreshToken, refreshData.resource ?? config.url)
           await ctx.credentials.set(credentialRef(mcpCredentialRefName(config.serverName)), tokens.accessToken)
           if (tokens.refreshToken !== undefined) {
             await storage.put(MCP_REFRESH_PREFIX + config.serverName, {

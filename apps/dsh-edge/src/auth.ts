@@ -54,15 +54,18 @@ export async function handleOwnerAuthRoute(
 
   if (request.method === 'GET' && url.pathname === '/login') {
     const mcpError = url.searchParams.get('mcpError')
-    const error = mcpError === 'not_admin'
-      ? 'That AI Kit Studio account is not a Studio admin yet. Ask the owner, or use the owner access key below.'
-      : mcpError === 'expired'
-        ? 'The AI Kit Studio sign-in link expired or was already used. Try again.'
-        : mcpError === 'cancelled'
-          ? 'AI Kit Studio sign-in was cancelled. Try again when you are ready.'
-        : mcpError === null
-          ? undefined
-          : 'AI Kit Studio sign-in did not finish. Try again, or use the owner access key below.'
+    let error: string | undefined
+    if (mcpError === 'not_admin') {
+      error = 'That AI Kit Studio account is not a Studio admin yet. Ask the owner, or use the owner access key below.'
+    } else if (mcpError === 'expired') {
+      error = 'The AI Kit Studio sign-in link expired or was already used. Try again.'
+    } else if (mcpError === 'cancelled') {
+      error = 'AI Kit Studio sign-in was cancelled. Try again when you are ready.'
+    } else if (mcpError === 'integration') {
+      error = 'AI Kit Studio sign-in succeeded, but DSH Cloud could not attach its MCP tools. Try again.'
+    } else if (mcpError !== null) {
+      error = 'AI Kit Studio sign-in did not finish. Try again, or use the owner access key below.'
+    }
     return loginPageResponse(await isOwnerAuthenticated(request, config), error)
   }
 

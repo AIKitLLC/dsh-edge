@@ -87,7 +87,10 @@ export default {
       const authResponse = await handleOwnerAuthRoute(request, auth)
       if (authResponse !== undefined) return authResponse
 
-      const mcpLoginResponse = await handleMcpLoginRoute(request, auth)
+      const mcpLoginResponse = await handleMcpLoginRoute(request, auth, async connection => {
+        const stub = env.DSH_EDGE_INSTANCE.getByName(OWNER_INSTANCE)
+        return await stub.attachStudioMcpConnection(connection)
+      })
       if (mcpLoginResponse !== undefined) return mcpLoginResponse
 
       const ownerSession = await resolveOwnerSession(request, auth)
