@@ -59,7 +59,7 @@ diff --git a/lib/client.js b/lib/client.js
 +							...state.orgs.map((org) => (0, react_jsx_runtime.jsx)("option", { value: String(org.id), children: org.name }, String(org.id)))
 +						]
 +					}),
-+					state.error ? (0, react_jsx_runtime.jsx)("span", { role: "alert", style: { fontSize: "11px", color: "#e07979" }, children: state.error }) : null
++					state.error ? (0, react_jsx_runtime.jsxs)("div", { role: "alert", style: { fontSize: "11px", color: "#e07979", display: "flex", flexDirection: "column", gap: "3px" }, children: [(0, react_jsx_runtime.jsx)("span", { children: state.error }), (0, react_jsx_runtime.jsx)("a", { href: "/api/auth/mcp/start", style: { color: "#8eb4ff", textDecoration: "underline" }, children: "Reconnect AI Kit Studio" })] }) : null
 +				]
 +			});
 +		}

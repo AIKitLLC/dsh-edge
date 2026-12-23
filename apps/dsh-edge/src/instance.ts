@@ -503,6 +503,7 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
 
   /** List Studio organizations with the organization currently selected for Workspaces. */
   async listStudioOrganizations(): Promise<{ orgs: StudioOrganizationSummary[]; activeOrgId: number | null }> {
+    await this.requireStudioConnector()
     const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
       tool: 'get_organizations', arguments: { query: { limit: 100 } },
     })
@@ -513,6 +514,7 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
 
   /** Replace the managed project workspaces with the selected Studio organization's projects. */
   async selectStudioOrganization(organizationId: number): Promise<{ projectCount: number }> {
+    await this.requireStudioConnector()
     if (!Number.isSafeInteger(organizationId) || organizationId <= 0) throw new Error('Invalid Studio organization id.')
     const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
       tool: 'get_projects', arguments: { query: { organizationId, limit: 200, filter: 'all' } },
@@ -530,6 +532,18 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     }
     await this.ctx.storage.put('dsh-edge:studio-organization', organizationId)
     return { projectCount: projects.length }
+  }
+
+  private async requireStudioConnector(): Promise<void> {
+    const server = (await this.sessions.getMcpServers()).find(entry => entry.serverName === 'aikit-studio')
+    if (server === undefined) {
+      throw new Error('AI Kit Studio is not connected. Choose Reconnect AI Kit Studio to sign in again.')
+    }
+    if (server.status !== 'connected') {
+      throw new Error(server.lastError === undefined
+        ? 'AI Kit Studio connector is not connected. Choose Reconnect AI Kit Studio.'
+        : `AI Kit Studio connector error: ${server.lastError}`)
+    }
   }
 
   /** Serve session routes forwarded by the entry Worker. */
