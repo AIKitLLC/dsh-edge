@@ -117,7 +117,7 @@ diff --git a/lib/client.js b/lib/client.js
 +							: projectsPhase === "error" ? (0, react_jsx_runtime.jsx)("span", { children: "Could not load project info." })
 +							: projects.length === 0 ? (0, react_jsx_runtime.jsx)("span", { children: "No projects in this organization." })
 +							: (0, react_jsx_runtime.jsx)("div", { children: projectRows })
-+					]) : null
++					] }) : null
 +				]
 +			});
 +		}
