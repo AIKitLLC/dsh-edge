@@ -14,6 +14,18 @@ export interface StudioProjectSummary {
   title: string
   status?: string
   isArchived?: boolean
+  description?: string
+  type?: string
+  updatedAt?: string
+  chatCount?: number
+}
+
+export interface StudioChatSummary {
+  id: string
+  title: string
+  createdAt?: string
+  lastActiveAt?: string
+  agentName?: string
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -62,6 +74,27 @@ export function studioProjectsFromResult(result: McpCallResult): StudioProjectSu
       title: row.title.trim().slice(0, 120) || 'Untitled project',
       ...(typeof row.status === 'string' ? { status: row.status.slice(0, 40) } : {}),
       ...(typeof row.isArchived === 'boolean' ? { isArchived: row.isArchived } : {}),
+      ...(typeof row.description === 'string' && row.description.trim().length > 0 ? { description: row.description.trim().slice(0, 800) } : {}),
+      ...(typeof row.type === 'string' ? { type: row.type.slice(0, 40) } : {}),
+      ...(typeof row.updatedAt === 'string' ? { updatedAt: row.updatedAt } : {}),
+      ...(isRecord(row._count) && typeof row._count.totalChatSessions === 'number'
+        ? { chatCount: row._count.totalChatSessions }
+        : {}),
+    }]
+  })
+}
+
+export function studioChatsFromResult(result: McpCallResult): StudioChatSummary[] {
+  const rows = resultData(result)
+  return rows.flatMap(row => {
+    if (!isRecord(row) || (typeof row.id !== 'string' && typeof row.id !== 'number') || typeof row.title !== 'string') return []
+    const agent = isRecord(row.agent) && typeof row.agent.agentName === 'string' ? row.agent.agentName.slice(0, 160) : undefined
+    return [{
+      id: String(row.id),
+      title: row.title.trim().slice(0, 200) || 'Untitled chat',
+      ...(typeof row.createdAt === 'string' ? { createdAt: row.createdAt } : {}),
+      ...(typeof row.lastActiveAt === 'string' ? { lastActiveAt: row.lastActiveAt } : {}),
+      ...(agent === undefined ? {} : { agentName: agent }),
     }]
   })
 }

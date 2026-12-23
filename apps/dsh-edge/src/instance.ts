@@ -39,7 +39,7 @@ import { normalizeSessionTitle } from '@deepseek-ai/dsh-session-title'
 import { DurableObject } from 'cloudflare:workers'
 import { OWNER_SESSION_EXPIRY_HEADER } from './auth.ts'
 import type { StudioMcpConnectionInput } from './mcp-login.ts'
-import { studioOrganizationsFromResult, studioProjectsFromResult, studioProjectWorkspacePath, type StudioOrganizationSummary } from './studio-directory.ts'
+import { studioChatsFromResult, studioOrganizationsFromResult, studioProjectsFromResult, studioProjectWorkspacePath, type StudioChatSummary, type StudioOrganizationSummary, type StudioProjectSummary } from './studio-directory.ts'
 import { CONTAINER_MAX_CONCURRENT_COMMANDS, ContainerActivity } from './container-activity.ts'
 import { resolveEdgeRuntimeBackends } from './runtime-backends.ts'
 import { LIGHT_SHELL_COMMANDS, routeBashCommand } from './bash-routing.ts'
@@ -532,6 +532,27 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     }
     await this.ctx.storage.put('dsh-edge:studio-organization', organizationId)
     return { projectCount: projects.length }
+  }
+
+  /** Project information for the organization selected for Workspaces. */
+  async listStudioProjects(): Promise<{ orgId: number | null; projects: StudioProjectSummary[] }> {
+    await this.requireStudioConnector()
+    const orgId = await this.ctx.storage.get<number>('dsh-edge:studio-organization') ?? null
+    if (orgId === null) return { orgId: null, projects: [] }
+    const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
+      tool: 'get_projects', arguments: { query: { organizationId: orgId, limit: 200, filter: 'all' } },
+    })
+    return { orgId, projects: studioProjectsFromResult(result) }
+  }
+
+  /** Chat sessions belonging to one Studio project, for the Workspaces project-info panel. */
+  async listStudioProjectChats(publicId: string): Promise<{ publicId: string; chats: StudioChatSummary[] }> {
+    await this.requireStudioConnector()
+    if (!/^[A-Za-z0-9_-]{1,80}$/u.test(publicId)) throw new Error('Invalid Studio project id.')
+    const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
+      tool: 'get_projects_publicid_chats', arguments: { publicId, query: { limit: 200, page: 1 } },
+    })
+    return { publicId, chats: studioChatsFromResult(result) }
   }
 
   private async requireStudioConnector(): Promise<void> {

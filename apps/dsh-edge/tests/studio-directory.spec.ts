@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { studioOrganizationsFromResult, studioProjectsFromResult, studioProjectWorkspacePath } from '../src/studio-directory.ts'
+import { studioChatsFromResult, studioOrganizationsFromResult, studioProjectsFromResult, studioProjectWorkspacePath } from '../src/studio-directory.ts'
 
 const result = (value: unknown) => ({ content: [{ type: 'text', text: JSON.stringify(value) }], isError: false })
 
@@ -16,6 +16,13 @@ describe('Studio directory projections', () => {
     ] }))
     expect(projects).toEqual([{ id: 5, publicId: 'b00153f2-a54d-4989-a0a9-c8fc5920938b', title: 'Studio Project', status: 'ACTIVE' }])
     expect(studioProjectWorkspacePath(projects[0]!.publicId)).toBe('/workspace/studio/b00153f2-a54d-4989-a0a9-c8fc5920938b')
+  })
+  it('projects Studio chat sessions with their agent and activity metadata', () => {
+    const chats = studioChatsFromResult(result({ data: [
+      { id: '3275', title: '  Chat One ', createdAt: '2026-12-22T11:27:34.653Z', lastActiveAt: '2026-12-22T11:27:37.032Z', agent: { agentName: 'Agent One' } },
+      { title: 'Missing id' },
+    ] }))
+    expect(chats).toEqual([{ id: '3275', title: 'Chat One', createdAt: '2026-12-22T11:27:34.653Z', lastActiveAt: '2026-12-22T11:27:37.032Z', agentName: 'Agent One' }])
   })
   it('throws on an MCP tool error instead of inventing a directory', () => {
     expect(() => studioOrganizationsFromResult({ content: [{ type: 'text', text: 'nope' }], isError: true })).toThrow('MCP tool error')
