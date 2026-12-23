@@ -39,6 +39,7 @@ import { normalizeSessionTitle } from '@deepseek-ai/dsh-session-title'
 import { DurableObject } from 'cloudflare:workers'
 import { OWNER_SESSION_EXPIRY_HEADER } from './auth.ts'
 import type { StudioMcpConnectionInput } from './mcp-login.ts'
+import { studioOrganizationsFromResult, studioProjectsFromResult, studioProjectWorkspacePath, type StudioOrganizationSummary } from './studio-directory.ts'
 import { CONTAINER_MAX_CONCURRENT_COMMANDS, ContainerActivity } from './container-activity.ts'
 import { resolveEdgeRuntimeBackends } from './runtime-backends.ts'
 import { LIGHT_SHELL_COMMANDS, routeBashCommand } from './bash-routing.ts'
@@ -498,6 +499,37 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
         lastError: server?.lastError ?? (error instanceof Error ? error.message : 'Studio MCP probe failed'),
       }
     }
+  }
+
+  /** List Studio organizations with the organization currently selected for Workspaces. */
+  async listStudioOrganizations(): Promise<{ orgs: StudioOrganizationSummary[]; activeOrgId: number | null }> {
+    const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
+      tool: 'get_organizations', arguments: { query: { limit: 100 } },
+    })
+    const orgs = studioOrganizationsFromResult(result)
+    const activeOrgId = await this.ctx.storage.get<number>('dsh-edge:studio-organization') ?? null
+    return { orgs, activeOrgId }
+  }
+
+  /** Replace the managed project workspaces with the selected Studio organization's projects. */
+  async selectStudioOrganization(organizationId: number): Promise<{ projectCount: number }> {
+    if (!Number.isSafeInteger(organizationId) || organizationId <= 0) throw new Error('Invalid Studio organization id.')
+    const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
+      tool: 'get_projects', arguments: { query: { organizationId, limit: 200, filter: 'all' } },
+    })
+    const projects = studioProjectsFromResult(result)
+    const registry = await this.sessions.workspaceRegistry()
+    const wanted = new Set(projects.map(project => studioProjectWorkspacePath(project.publicId)))
+    for (const entity of registry.list()) {
+      if (entity.path.startsWith('/workspace/studio/') && !wanted.has(entity.path)) await registry.delete(entity.id)
+    }
+    for (const project of projects) {
+      const path = studioProjectWorkspacePath(project.publicId)
+      const entity = await registry.resolveByPath(path) ?? await registry.create(path)
+      if (entity.title !== project.title) await entity.setTitle(project.title)
+    }
+    await this.ctx.storage.put('dsh-edge:studio-organization', organizationId)
+    return { projectCount: projects.length }
   }
 
   /** Serve session routes forwarded by the entry Worker. */

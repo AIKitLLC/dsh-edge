@@ -1757,6 +1757,12 @@ export class EdgeSessionStore {
     }
   }
 
+  async callMcpTool(serverName: string, toolName: string, args: unknown): Promise<import('./edge-mcp-tools.ts').McpCallResult> {
+    await this.ready
+    if (this.mcpToolManager === undefined) throw new Error('MCP not initialized')
+    return await this.mcpToolManager.callServerTool(serverName, toolName, args)
+  }
+
   /** Describe all registered settings namespaces with redacted secrets. */
   async describeSettings(): Promise<SettingsDescriptor[]> {
     await this.ready

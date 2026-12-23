@@ -1,0 +1,78 @@
+diff --git a/lib/client.js b/lib/client.js
+--- a/lib/client.js
++++ b/lib/client.js
+@@ -3660,6 +3660,64 @@
+ 		* @param props - composed slot props (shell owner share + store + injected actions).
+ 		* @returns the region element tree.
+ 		*/
++		function StudioOrgSwitcher({ wide }) {
++			const [state, setState] = react.useState({ phase: "loading", orgs: [], activeOrgId: null, error: "" });
++			const [switching, setSwitching] = react.useState(false);
++			react.useEffect(() => {
++				let cancelled = false;
++				fetch("/api/studio/orgs", { credentials: "same-origin" }).then(async (response) => {
++					const payload = await response.json().catch(() => ({}));
++					if (cancelled) return;
++					if (!response.ok || !Array.isArray(payload.orgs)) {
++						setState({ phase: "error", orgs: [], activeOrgId: null, error: payload.error || "Could not load Studio organizations." });
++						return;
++					}
++					setState({ phase: "ready", orgs: payload.orgs, activeOrgId: typeof payload.activeOrgId === "number" ? payload.activeOrgId : null, error: "" });
++				}).catch(() => {
++					if (!cancelled) setState({ phase: "error", orgs: [], activeOrgId: null, error: "Could not load Studio organizations." });
++				});
++				return () => { cancelled = true; };
++			}, []);
++			if (!wide) return null;
++			const onChange = async (event) => {
++				const organizationId = Number(event.target.value);
++				if (!Number.isSafeInteger(organizationId) || organizationId <= 0 || organizationId === state.activeOrgId) return;
++				setSwitching(true);
++				try {
++					const response = await fetch("/api/studio/select-org", {
++						method: "POST",
++						credentials: "same-origin",
++						headers: { "content-type": "application/json" },
++						body: JSON.stringify({ organizationId })
++					});
++					const payload = await response.json().catch(() => ({}));
++					if (!response.ok || payload.ok !== true) throw new Error(payload.error || "Could not load Studio projects.");
++					window.location.reload();
++				} catch (error) {
++					setSwitching(false);
++					setState((previous) => ({ ...previous, error: error instanceof Error ? error.message : "Could not load Studio projects." }));
++				}
++			};
++			return (0, react_jsx_runtime.jsxs)("div", {
++				style: { margin: "4px 8px 8px", display: "flex", flexDirection: "column", gap: "4px" },
++				children: [
++					(0, react_jsx_runtime.jsx)("label", { htmlFor: "aikit-studio-org", style: { fontSize: "11px", opacity: 0.72 }, children: "Studio organization" }),
++					(0, react_jsx_runtime.jsx)("select", {
++						id: "aikit-studio-org",
++						"aria-label": "Studio organization",
++						disabled: switching || state.phase !== "ready",
++						value: state.activeOrgId === null ? "" : String(state.activeOrgId),
++						onChange,
++						style: { width: "100%", fontSize: "12px", padding: "4px 6px" },
++						children: [
++							(0, react_jsx_runtime.jsx)("option", { value: "", children: state.phase === "loading" ? "Loading organizations…" : "Choose organization…" }),
++							...state.orgs.map((org) => (0, react_jsx_runtime.jsx)("option", { value: String(org.id), children: org.name }, String(org.id)))
++						]
++					}),
++					state.error ? (0, react_jsx_runtime.jsx)("span", { role: "alert", style: { fontSize: "11px", color: "#e07979" }, children: state.error }) : null
++				]
++			});
++		}
+ 		function WorkspaceBrowser({ wide, usePanelInfo, expandSidebar, useSessions, useSessionStatus, useRemoteAccess, useSessionAccess, useWorkspaceAccess, useWorkspaces, useStore, actions, startSession, open, requestSessionRename, notifyArchivedNotOpenable, renameWorkspace, useWorkspaceActionRequest, settleWorkspaceAction, deleteWorkspace, insertWorkspaceBefore, unarchiveSession, createWorkspace, searchSessions, searchResultLimit, useDirectoryFlow, useHostInfo, useShortcuts, useWorkspaceShortcuts, requestSearch, requestAddWorkspace, closeAddWorkspace, setDirectoryBusy, renderSlot, openSessionMenu, openWorkspaceMenu, useContextMenuTarget, useContextMenu, t }) {
+ 			const home = useHostInfo((info) => info.home);
+ 			const shortcuts = useShortcuts((rows) => rows);
+@@ -3941,6 +3999,9 @@
+ 			return (0, react_jsx_runtime.jsxs)("div", {
+ 				className: clsx(WorkspaceBrowser_module_css_default.root, !wide && WorkspaceBrowser_module_css_default.rail),
+ 				children: [
++					(0, react_jsx_runtime.jsx)(StudioOrgSwitcher, {
++						wide
++					}),
+ 					(0, react_jsx_runtime.jsxs)("div", {
+ 						className: clsx(WorkspaceBrowser_module_css_default.sectionHeader, wide && searchSpacingMotionEnabled && WorkspaceBrowser_module_css_default.searchSpacingMotion),
+ 						children: [

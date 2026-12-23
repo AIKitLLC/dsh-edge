@@ -11,6 +11,7 @@ import { callTool, probe, requestResources, type McpAuth, type ProbeResult } fro
 import {
   type CachedMcpTool,
   type McpContentBlock,
+  type McpCallResult,
   type McpToolPolicyMode,
   containsImage,
   decodeImageBlock,
@@ -120,6 +121,8 @@ export interface McpToolManager {
   /** The connector's policy for its resources, which are read-only. */
   resolveResourcePolicy(serverName: string): Promise<'allow' | 'ask' | undefined>
   getServerSummary(): Promise<string | undefined>
+  /** Call one tool on a configured connector, resolving/refreshing its auth. */
+  callServerTool(serverName: string, toolName: string, args: unknown): Promise<McpCallResult>
   invalidateConfigCache(): void
 }
 
@@ -606,6 +609,14 @@ export function installEdgeMcpServers(
     resolveToolPolicy,
     resolveResourcePolicy,
     getServerSummary,
+    async callServerTool(serverName, toolName, args) {
+      await initPromise
+      const servers = await readConfigs(storage)
+      const server = servers.find(s => s.serverName === serverName)
+      if (server === undefined) throw new Error(`Server "${serverName}" not found.`)
+      const auth = await resolveAuth(server, ctx, storage)
+      return await callTool(server.url, toolName, args, auth)
+    },
     invalidateConfigCache() { cache.clearConfigs() },
     disposeAll() {
       for (const dispose of resourceDisposers.values()) dispose()

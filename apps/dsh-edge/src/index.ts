@@ -103,6 +103,25 @@ export default {
       rejectCrossOriginAuthenticatedRequest(request, url)
       rejectLegacyInstanceSelector(request, url)
       const instanceStub = env.DSH_EDGE_INSTANCE.getByName(OWNER_INSTANCE)
+      if (request.method === 'GET' && url.pathname === '/api/studio/orgs') {
+        try {
+          return jsonResponse(await instanceStub.listStudioOrganizations())
+        } catch (error) {
+          return jsonResponse({ error: error instanceof Error ? error.message : 'Could not load Studio organizations.' }, 502)
+        }
+      }
+      if (request.method === 'POST' && url.pathname === '/api/studio/select-org') {
+        try {
+          const body = await readJsonObject(request, 4_096)
+          const organizationId = body.organizationId
+          if (typeof organizationId !== 'number' || !Number.isSafeInteger(organizationId) || organizationId <= 0) {
+            return jsonResponse({ error: 'organizationId must be a positive integer.' }, 400)
+          }
+          return jsonResponse({ ok: true, ...(await instanceStub.selectStudioOrganization(organizationId)) })
+        } catch (error) {
+          return jsonResponse({ error: error instanceof Error ? error.message : 'Could not switch Studio organization.' }, 502)
+        }
+      }
       if (isInstanceApiPath(url.pathname)) {
         const response = url.pathname === FILE_UPLOAD_PATH
           ? await forwardUpload(instanceStub, request, ownerSession.expiresAt)
