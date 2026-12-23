@@ -18,6 +18,7 @@ import {
   exchangeCode,
   registerClient,
   type OAuthClient,
+  type OAuthTokens,
 } from './edge-mcp-oauth.ts'
 
 export const STUDIO_MCP_DISCOVERY_URL = 'https://studio-api.ai-kit.net/mcp'
@@ -114,27 +115,54 @@ async function finishStudioMcpLogin(request: Request, config: OwnerAuthConfig): 
   const url = new URL(request.url)
   const secure = url.protocol === 'https:'
   const pendingValue = readCookie(request.headers.get('cookie'), pendingCookieName(secure))
-  const sealed = pendingValue === undefined
-    ? undefined
-    : await unsealPendingLogin(pendingValue, config.accessKey)
+  let sealed: PendingStudioLogin | undefined
+  if (pendingValue !== undefined) {
+    try {
+      sealed = await unsealPendingLogin(pendingValue, config.accessKey)
+    } catch {
+      sealed = undefined
+    }
+  }
   if (url.searchParams.has('error')) {
-    return loginFailureResponse(url, 'failed', true)
+    console.warn('dsh-edge: AI Kit Studio MCP login returned an OAuth error:', url.searchParams.get('error')?.slice(0, 80) ?? 'unknown')
+    return loginFailureResponse(url, url.searchParams.get('error') === 'access_denied' ? 'cancelled' : 'failed', true)
   }
   const state = url.searchParams.get('state')
   const code = url.searchParams.get('code')
-  if (sealed === undefined || state === null || code === null || sealed.state !== state) {
-    return loginFailureResponse(url, 'failed', true)
+  if (sealed === undefined) {
+    console.warn('dsh-edge: AI Kit Studio MCP login has no valid pending cookie:', pendingValue === undefined ? 'missing' : 'invalid-or-expired')
+    return loginFailureResponse(url, 'expired', true)
+  }
+  if (state === null || code === null || sealed.state !== state) {
+    console.warn('dsh-edge: AI Kit Studio MCP login callback state mismatch', {
+      hasState: state !== null,
+      hasCode: code !== null,
+      stateMatches: state === sealed.state,
+    })
+    return loginFailureResponse(url, 'expired', true)
   }
 
-  const tokens = await exchangeCode(
-    sealed.tokenEndpoint,
-    sealed.client,
-    code,
-    sealed.codeVerifier,
-    sealed.redirectUri,
-    sealed.resource,
-  )
-  const studioAdmin = await confirmStudioAdmin(tokens.accessToken)
+  let tokens: OAuthTokens
+  try {
+    tokens = await exchangeCode(
+      sealed.tokenEndpoint,
+      sealed.client,
+      code,
+      sealed.codeVerifier,
+      sealed.redirectUri,
+      sealed.resource,
+    )
+  } catch (error) {
+    console.warn('dsh-edge: AI Kit Studio MCP token exchange failed:', error instanceof Error ? error.message.slice(0, 200) : 'unknown')
+    return loginFailureResponse(url, 'exchange', true)
+  }
+  let studioAdmin: boolean
+  try {
+    studioAdmin = await confirmStudioAdmin(tokens.accessToken)
+  } catch (error) {
+    console.warn('dsh-edge: AI Kit Studio MCP identity check failed:', error instanceof Error ? error.message.slice(0, 200) : 'unknown')
+    return loginFailureResponse(url, 'identity', true)
+  }
   if (!studioAdmin) {
     return loginFailureResponse(url, 'not_admin', true)
   }
@@ -154,8 +182,8 @@ async function finishStudioMcpLogin(request: Request, config: OwnerAuthConfig): 
 async function confirmStudioAdmin(accessToken: string): Promise<boolean> {
   const result = await callTool(
     STUDIO_MCP_API_URL,
-    'get_me_studio_access',
-    {},
+    'studio_execute',
+    { tool: 'get_me_studio_access', arguments: {} },
     { type: 'bearer', token: accessToken },
   )
   if (result.isError === true) throw new Error('Studio MCP identity call was rejected')
@@ -189,7 +217,7 @@ function findStudioAdminFlag(value: unknown, depth = 0): boolean | undefined {
 
 function loginFailureResponse(
   url: URL,
-  reason: 'failed' | 'not_admin',
+  reason: 'failed' | 'not_admin' | 'expired' | 'cancelled' | 'exchange' | 'identity',
   clearPending: boolean,
 ): Response {
   const headers = new Headers({

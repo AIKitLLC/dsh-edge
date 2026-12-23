@@ -42,7 +42,7 @@ describe('AI Kit Studio MCP login', () => {
   it('refuses a callback with no pending state and clears any stale pending cookie', async () => {
     const response = await handleMcpLoginRoute(new Request('https://edge.example/api/auth/mcp/callback?code=c&state=s'), config)
     expect(response?.status).toBe(303)
-    expect(response?.headers.get('location')).toBe('/login?mcpError=failed')
+    expect(response?.headers.get('location')).toBe('/login?mcpError=expired')
     expect(response?.headers.get('set-cookie')).toContain('dsh_edge_mcp_login=')
     expect(response?.headers.get('set-cookie')).toContain('Max-Age=0')
   })

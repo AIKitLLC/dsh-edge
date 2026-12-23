@@ -56,9 +56,13 @@ export async function handleOwnerAuthRoute(
     const mcpError = url.searchParams.get('mcpError')
     const error = mcpError === 'not_admin'
       ? 'That AI Kit Studio account is not a Studio admin yet. Ask the owner, or use the owner access key below.'
-      : mcpError === null
-        ? undefined
-        : 'AI Kit Studio sign-in did not finish. Try again, or use the owner access key below.'
+      : mcpError === 'expired'
+        ? 'The AI Kit Studio sign-in link expired or was already used. Try again.'
+        : mcpError === 'cancelled'
+          ? 'AI Kit Studio sign-in was cancelled. Try again when you are ready.'
+        : mcpError === null
+          ? undefined
+          : 'AI Kit Studio sign-in did not finish. Try again, or use the owner access key below.'
     return loginPageResponse(await isOwnerAuthenticated(request, config), error)
   }
 
