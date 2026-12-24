@@ -548,7 +548,7 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     const plans: Plan[] = []
     for (const project of projects) {
       let chats: StudioChatSummary[] = []
-      for (let page = 1; page <= 30; page += 1) {
+      for (let page = 1; page <= 1; page += 1) { // full multi-page sync must move to a chunked background job
         let chatResult
         try {
           chatResult = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
