@@ -10,7 +10,7 @@ diff --git a/lib/client.js b/lib/client.js
  					},
  					...getTriggerProps(row.blank ? void 0 : {
  						kind: "session",
-@@ -3660,6 +3660,172 @@
+@@ -3660,7 +3660,190 @@
  		* @param props - composed slot props (shell owner share + store + injected actions).
  		* @returns the region element tree.
  		*/
@@ -35,6 +35,9 @@ diff --git a/lib/client.js b/lib/client.js
 +			return overlay;
 +		}
 +		function openStudioSession(sessionId, open) {
++			const link = new URL(window.location.href);
++			link.searchParams.set("session", sessionId);
++			window.history.replaceState(null, "", link);
 +			open(sessionId);
 +			const statusUrl = "/api/studio/session-status?sessionId=" + encodeURIComponent(sessionId);
 +			const loadStatus = () => fetch(statusUrl, { credentials: "same-origin" }).then(response => response.ok ? response.json() : null).catch(() => null);
@@ -181,9 +184,24 @@ diff --git a/lib/client.js b/lib/client.js
 +			});
 +		}
  		function WorkspaceBrowser({ wide, usePanelInfo, expandSidebar, useSessions, useSessionStatus, useRemoteAccess, useSessionAccess, useWorkspaceAccess, useWorkspaces, useStore, actions, startSession, open, requestSessionRename, notifyArchivedNotOpenable, renameWorkspace, useWorkspaceActionRequest, settleWorkspaceAction, deleteWorkspace, insertWorkspaceBefore, unarchiveSession, createWorkspace, searchSessions, searchResultLimit, useDirectoryFlow, useHostInfo, useShortcuts, useWorkspaceShortcuts, requestSearch, requestAddWorkspace, closeAddWorkspace, setDirectoryBusy, renderSlot, openSessionMenu, openWorkspaceMenu, useContextMenuTarget, useContextMenu, t }) {
++			const deepLinkedSession = typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("session") : null;
++			react.useEffect(() => {
++				if (deepLinkedSession === null || deepLinkedSession === "") return;
++				let attempts = 0;
++				const timer = window.setInterval(() => {
++					attempts += 1;
++					const row = document.querySelector(`[data-row-key="session:${CSS.escape(deepLinkedSession)}"]`);
++					if (row !== null || attempts > 40) {
++						window.clearInterval(timer);
++						open(deepLinkedSession);
++					}
++				}, 150);
++				return () => window.clearInterval(timer);
++			}, []);
  			const home = useHostInfo((info) => info.home);
  			const shortcuts = useShortcuts((rows) => rows);
-@@ -3941,6 +4107,9 @@
+ 			const searchShortcut = shortcuts.find((row) => row.id === "session.search");
+@@ -3941,6 +4124,9 @@
  			return (0, react_jsx_runtime.jsxs)("div", {
  				className: clsx(WorkspaceBrowser_module_css_default.root, !wide && WorkspaceBrowser_module_css_default.rail),
  				children: [
