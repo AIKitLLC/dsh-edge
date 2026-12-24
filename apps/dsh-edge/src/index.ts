@@ -161,6 +161,15 @@ export default {
           return jsonResponse({ error: error instanceof Error ? error.message : 'Could not sync Studio chat page.' }, 502)
         }
       }
+      if (request.method === 'POST' && url.pathname === '/api/studio/resolve-agent') {
+        try {
+          const body = await readJsonObject(request, 4_096)
+          if (typeof body.agentIdentifier !== 'string') return jsonResponse({ error: 'agentIdentifier is required.' }, 400)
+          return jsonResponse(await instanceStub.resolveStudioAgentSession(body.agentIdentifier))
+        } catch (error) {
+          return jsonResponse({ error: error instanceof Error ? error.message : 'Could not resolve Studio chat session.' }, 502)
+        }
+      }
       if (request.method === 'POST' && url.pathname === '/api/studio/select-org') {
         try {
           const body = await readJsonObject(request, 4_096)

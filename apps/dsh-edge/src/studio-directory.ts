@@ -143,6 +143,32 @@ export function studioChatSessionRecordsFromResult(result: McpCallResult): Studi
   })
 }
 
+/** Resolve the real chat-session id for an agent-instance chat identifier. */
+export function studioSessionIdFromAgentResult(result: McpCallResult): string | undefined {
+  const find = (value: unknown, depth: number): string | undefined => {
+    if (depth > 5) return undefined
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        const found = find(item, depth + 1)
+        if (found !== undefined) return found
+      }
+      return undefined
+    }
+    if (!isRecord(value)) return undefined
+    for (const key of ['sessionId', 'chatSessionId']) {
+      if (typeof value[key] === 'string' && value[key] !== '') return value[key]
+    }
+    for (const key of ['data', 'session', 'chatSession', 'chat', 'result', 'sessions', 'items']) {
+      if (key in value) {
+        const found = find(value[key], depth + 1)
+        if (found !== undefined) return found
+      }
+    }
+    return undefined
+  }
+  return find(studioResultJson(result), 0)
+}
+
 /** One compact transcript page from a Studio chat Durable Object. */
 export function studioChatMessagesFromResult(result: McpCallResult): StudioChatMessagePage {
   const data = studioDataObject(result)

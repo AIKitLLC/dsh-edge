@@ -39,7 +39,7 @@ import { normalizeSessionTitle } from '@deepseek-ai/dsh-session-title'
 import { DurableObject } from 'cloudflare:workers'
 import { OWNER_SESSION_EXPIRY_HEADER } from './auth.ts'
 import type { StudioMcpConnectionInput } from './mcp-login.ts'
-import { studioChatMessagesFromResult, studioChatsFromResult, studioChatSessionRecordsFromResult, studioOrganizationsFromResult, studioProjectsFromResult, studioProjectWorkspacePath, type StudioChatMessage, type StudioChatSessionRecord, type StudioChatSummary, type StudioOrganizationSummary, type StudioProjectSummary } from './studio-directory.ts'
+import { studioChatMessagesFromResult, studioChatsFromResult, studioChatSessionRecordsFromResult, studioOrganizationsFromResult, studioProjectsFromResult, studioProjectWorkspacePath, studioSessionIdFromAgentResult, type StudioChatMessage, type StudioChatSessionRecord, type StudioChatSummary, type StudioOrganizationSummary, type StudioProjectSummary } from './studio-directory.ts'
 import { CONTAINER_MAX_CONCURRENT_COMMANDS, ContainerActivity } from './container-activity.ts'
 import { resolveEdgeRuntimeBackends } from './runtime-backends.ts'
 import { LIGHT_SHELL_COMMANDS, routeBashCommand } from './bash-routing.ts'
@@ -673,7 +673,7 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
   }
 
   /** Import one 200-chat Studio page into its existing project workspace; safe to retry. */
-  async syncStudioChatPage(projectPublicId: string, page: number): Promise<{ chats: number; created: number }> {
+  async syncStudioChatPage(projectPublicId: string, page: number, resolveLimit = 12): Promise<{ chats: number; created: number; records: number; resolved: number; pending: number }> {
     await this.requireStudioConnector()
     if (!/^[A-Za-z0-9_-]{1,80}$/u.test(projectPublicId)) throw new Error('Invalid Studio project id.')
     if (!Number.isSafeInteger(page) || page < 1 || page > 30) throw new Error('Invalid Studio chat page.')
@@ -685,7 +685,7 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
       tool: 'get_projects_publicid_chats', arguments: { publicId: projectPublicId, query: { limit: 200, page } },
     })
     const chats = studioChatsFromResult(pageResult)
-    if (chats.length === 0) return { chats: 0, created: 0 }
+    if (chats.length === 0) return { chats: 0, created: 0, records: 0, resolved: 0, pending: 0 }
     let records: StudioChatSessionRecord[] = []
     try {
       const recordsResult = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
@@ -715,9 +715,39 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
       }
       if (!entity.sessionIds.includes(sessionId)) await entity.attachSession(sessionId)
     }
+    const unmapped = chats.filter(chat => {
+      const sessionId = chatSessions[`${projectPublicId}:${chat.id}`]
+      return sessionId !== undefined && transcripts[sessionId] === undefined && chat.agentIdentifier !== undefined
+    })
+    let resolved = 0
+    await Promise.all(unmapped.slice(0, Math.max(0, Math.min(30, resolveLimit))).map(async chat => {
+      try {
+        const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
+          tool: 'get_chat_sessions_by_agent_agentidentifier', arguments: { agentIdentifier: chat.agentIdentifier },
+        })
+        const studioSessionId = studioSessionIdFromAgentResult(result)
+        const sessionId = chatSessions[`${projectPublicId}:${chat.id}`]
+        if (studioSessionId !== undefined && sessionId !== undefined) {
+          transcripts[sessionId] = { studioSessionId, loaded: false }
+          resolved += 1
+        }
+      } catch (error) {
+        console.warn(`dsh-edge: Studio transcript lookup for ${projectPublicId}:${chat.id} failed:`, error instanceof Error ? error.message.slice(0, 200) : 'unknown')
+      }
+    }))
     await this.ctx.storage.put('dsh-edge:studio-chat-sessions', chatSessions)
     await this.ctx.storage.put('dsh-edge:studio-transcript-map', transcripts)
-    return { chats: chats.length, created }
+    return { chats: chats.length, created, records: records.length, resolved, pending: Math.max(0, unmapped.length - resolved) }
+  }
+
+  /** Resolve the real Studio chat-session id for an agent-instance chat identifier. */
+  async resolveStudioAgentSession(agentIdentifier: string): Promise<{ sessionId: string | null }> {
+    await this.requireStudioConnector()
+    if (agentIdentifier === '' || agentIdentifier.length > 200) throw new Error('Invalid Studio agent identifier.')
+    const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
+      tool: 'get_chat_sessions_by_agent_agentidentifier', arguments: { agentIdentifier },
+    })
+    return { sessionId: studioSessionIdFromAgentResult(result) ?? null }
   }
 
   /** Native Studio-backed sessions whose message details have not been imported yet. */

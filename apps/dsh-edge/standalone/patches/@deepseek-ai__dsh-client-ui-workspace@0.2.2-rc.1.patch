@@ -10,7 +10,7 @@ diff --git a/lib/client.js b/lib/client.js
  					},
  					...getTriggerProps(row.blank ? void 0 : {
  						kind: "session",
-@@ -3660,7 +3660,234 @@
+@@ -3660,7 +3660,241 @@
  		* @param props - composed slot props (shell owner share + store + injected actions).
  		* @returns the region element tree.
  		*/
@@ -19,14 +19,21 @@ diff --git a/lib/client.js b/lib/client.js
 +			for (const project of projects) {
 +				const count = Array.isArray(chats[project.publicId]) ? chats[project.publicId].length : 0;
 +				const pages = Math.ceil(count / 200);
-+				for (let page = 2; page <= pages; page += 1) {
-+					try {
-+						const response = await fetch("/api/studio/sync-page", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify({ projectPublicId: project.publicId, page }) });
-+						if (!response.ok) throw new Error("HTTP " + response.status);
-+						const result = await response.json().catch(() => ({}));
-+						imported += Number(result.chats) || 0;
-+						console.info("dsh-edge: Studio chat page synced", { project: project.title, page, chats: result.chats, created: result.created });
-+					} catch (error) { console.warn("dsh-edge: Studio chat page sync failed", error instanceof Error ? error.message : String(error)); }
++				for (let page = 1; page <= pages; page += 1) {
++					let pending = 1;
++					let attempts = 0;
++					while (pending > 0 && attempts < 100) {
++						attempts += 1;
++						try {
++							const response = await fetch("/api/studio/sync-page", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify({ projectPublicId: project.publicId, page }) });
++							if (!response.ok) throw new Error("HTTP " + response.status);
++							const result = await response.json().catch(() => ({}));
++							if (attempts === 1) imported += Number(result.chats) || 0;
++							pending = Number(result.pending) || 0;
++							console.info("dsh-edge: Studio chat page synced", { project: project.title, page, chats: result.chats, created: result.created, resolved: result.resolved, pending });
++							if (pending > 0 && !(Number(result.resolved) > 0)) { console.warn("dsh-edge: Studio chat page has unresolved transcript ids", { project: project.title, page, pending }); break; }
++						} catch (error) { console.warn("dsh-edge: Studio chat page sync failed", error instanceof Error ? error.message : String(error)); break; }
++					}
 +				}
 +			}
 +			if (imported > 0) { console.info("dsh-edge: Studio chat pages complete", { chats: imported }); await hydrateStudioQueue(); }
@@ -245,7 +252,7 @@ diff --git a/lib/client.js b/lib/client.js
  			const home = useHostInfo((info) => info.home);
  			const shortcuts = useShortcuts((rows) => rows);
  			const searchShortcut = shortcuts.find((row) => row.id === "session.search");
-@@ -3941,6 +4168,9 @@
+@@ -3941,6 +4175,9 @@
  			return (0, react_jsx_runtime.jsxs)("div", {
  				className: clsx(WorkspaceBrowser_module_css_default.root, !wide && WorkspaceBrowser_module_css_default.rail),
  				children: [
