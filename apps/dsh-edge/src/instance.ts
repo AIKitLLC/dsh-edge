@@ -1241,9 +1241,28 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
   ): Promise<void> {
     try {
       if (endpoint === 'session/follow' && typeof payload === 'object' && payload !== null) {
-        const sessionId = (payload as { args?: { request?: { address?: { sessionId?: unknown } } } })
-          .args?.request?.address?.sessionId
+        const request = (payload as {
+          args?: {
+            request?: {
+              address?: { sessionId?: unknown }
+              maxMessages?: unknown
+              turnWindow?: { minMessages?: unknown; minTurns?: unknown }
+            }
+          }
+        }).args?.request
+        const sessionId = request?.address?.sessionId
         if (typeof sessionId === 'string') await this.ensureStudioTranscript(SessionId(sessionId))
+        // Adapt dsh-light-guard's display-window technique: cap the first frame's
+        // message history and the turn-window minimum without touching durable logs.
+        // Older messages stay available through the normal paging path.
+        if (request !== undefined) {
+          if (typeof request.maxMessages === 'number' && request.maxMessages > 120) request.maxMessages = 120
+          const turnWindow = request.turnWindow
+          if (turnWindow !== undefined && typeof turnWindow === 'object') {
+            if (typeof turnWindow.minMessages === 'number' && turnWindow.minMessages > 30) turnWindow.minMessages = 30
+            if (typeof turnWindow.minTurns === 'number' && turnWindow.minTurns > 1) turnWindow.minTurns = 1
+          }
+        }
       }
       // No mounted Remote endpoint declares client-to-host items; the owner Peer owns the stream.
       let source = await gateway.wireStream.open(endpoint, payload, emptyUplink(), peer, abort.signal)

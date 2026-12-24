@@ -34,6 +34,12 @@ export const WEB_SHELL_HEAD_SCRIPT = `(() => {
   globalThis.__DSH_TRANSPORT__ = { ...(transport ?? {}), ownsHost: true }
   globalThis.__DSH_REMOTE_ACCESS__ = { type: 'baseline', owner: true }
   globalThis.__DSH_MODELS_ONBOARDING__ = { credentialOnboarding: false }
+  if (typeof document !== 'undefined' && document.head) {
+    const style = document.createElement('style')
+    style.id = 'dsh-edge-light-render'
+    style.textContent = "[role='treeitem'][class*='sessionRow']{content-visibility:auto;contain-intrinsic-size:auto 34px}[data-chat-turn]:not([hidden]),[data-testid*='turn'],[class*='turnContainer'],[class*='messageItem']{content-visibility:auto;contain-intrinsic-size:auto 120px}[data-step-process]:not([hidden]){content-visibility:auto;contain-intrinsic-size:auto 48px}"
+    document.head.appendChild(style)
+  }
   const originalFetch = window.fetch.bind(window)
   let redirecting = false
   window.fetch = async (...args) => {
