@@ -39,7 +39,7 @@ import { normalizeSessionTitle } from '@deepseek-ai/dsh-session-title'
 import { DurableObject } from 'cloudflare:workers'
 import { OWNER_SESSION_EXPIRY_HEADER } from './auth.ts'
 import type { StudioMcpConnectionInput } from './mcp-login.ts'
-import { studioChatsFromResult, studioOrganizationsFromResult, studioProjectsFromResult, studioProjectWorkspacePath, type StudioChatSummary, type StudioOrganizationSummary, type StudioProjectSummary } from './studio-directory.ts'
+import { studioChatMessagesFromResult, studioChatsFromResult, studioChatSessionRecordsFromResult, studioOrganizationsFromResult, studioProjectsFromResult, studioProjectWorkspacePath, type StudioChatMessage, type StudioChatSummary, type StudioOrganizationSummary, type StudioProjectSummary } from './studio-directory.ts'
 import { CONTAINER_MAX_CONCURRENT_COMMANDS, ContainerActivity } from './container-activity.ts'
 import { resolveEdgeRuntimeBackends } from './runtime-backends.ts'
 import { LIGHT_SHELL_COMMANDS, routeBashCommand } from './bash-routing.ts'
@@ -470,6 +470,7 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
   })
   private readonly apiFetch = (request: Request) => dispatchEdgeApi(this.api, request)
   private studioChatImportInFlight: Promise<unknown> | undefined
+  private readonly studioTranscriptPromises = new Map<string, Promise<void>>()
 
   constructor(ctx: DurableObjectState, env: EdgeEnv) {
     super(ctx, env)
@@ -530,6 +531,7 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     const projects = studioProjectsFromResult(result)
     const registry = await this.sessions.workspaceRegistry()
     const chatSessions = await this.ctx.storage.get<Record<string, SessionId>>('dsh-edge:studio-chat-sessions') ?? {}
+    const transcripts = await this.ctx.storage.get<Record<string, { studioSessionId: string; loaded?: boolean }>>('dsh-edge:studio-transcript-map') ?? {}
     const existingSessions = await this.sessions.listApiSessions()
     const knownSessions = new Set(existingSessions.map(session => session.id))
     const blankSessions = new Set(existingSessions.filter(session => session.blank).map(session => session.id))
@@ -551,6 +553,16 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
       } catch (error) {
         console.warn(`dsh-edge: Studio chat sessions for project ${project.publicId} failed:`, error instanceof Error ? error.message.slice(0, 200) : 'unknown')
       }
+      let records: import('./studio-directory.ts').StudioChatSessionRecord[] = []
+      try {
+        const recordsResult = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
+          tool: 'get_chat_sessions_project_projectid', arguments: { projectId: project.publicId },
+        })
+        records = studioChatSessionRecordsFromResult(recordsResult)
+      } catch (error) {
+        console.warn(`dsh-edge: Studio chat-session records for project ${project.publicId} failed:`, error instanceof Error ? error.message.slice(0, 200) : 'unknown')
+      }
+      const recordsByAgent = new Map(records.flatMap(record => record.agentIdentify === undefined ? [] : [[record.agentIdentify, record] as const]))
       for (const chat of chats) {
         const key = `${project.publicId}:${chat.id}`
         let sessionId = chatSessions[key]
@@ -565,10 +577,18 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
           knownSessions.add(sessionId)
         }
         if (!entity.sessionIds.includes(sessionId)) await entity.attachSession(sessionId)
+        const record = chat.agentIdentifier === undefined ? undefined : recordsByAgent.get(chat.agentIdentifier)
+        if (record !== undefined) {
+          const previous = transcripts[sessionId]
+          transcripts[sessionId] = previous?.studioSessionId === record.sessionId
+            ? previous
+            : { studioSessionId: record.sessionId, loaded: false }
+        }
         chatCount += 1
       }
     }
     await this.ctx.storage.put('dsh-edge:studio-chat-sessions', chatSessions)
+    await this.ctx.storage.put('dsh-edge:studio-transcript-map', transcripts)
     await this.ctx.storage.put('dsh-edge:studio-organization', organizationId)
     await this.ctx.storage.put('dsh-edge:studio-chat-import-org', organizationId)
     return { projectCount: projects.length, chatCount }
@@ -1163,6 +1183,11 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     abort: AbortController,
   ): Promise<void> {
     try {
+      if (endpoint === 'session/follow' && typeof payload === 'object' && payload !== null) {
+        const sessionId = (payload as { args?: { request?: { address?: { sessionId?: unknown } } } })
+          .args?.request?.address?.sessionId
+        if (typeof sessionId === 'string') await this.ensureStudioTranscript(SessionId(sessionId))
+      }
       // No mounted Remote endpoint declares client-to-host items; the owner Peer owns the stream.
       let source = await gateway.wireStream.open(endpoint, payload, emptyUplink(), peer, abort.signal)
       if (endpoint === 'workspaceFiles/changes') {
@@ -2164,6 +2189,7 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
   }
 
   private async replayEvents(request: Request, url: URL, sessionId: SessionId): Promise<Response> {
+    await this.ensureStudioTranscript(sessionId)
     const after = resolveAfterSequence(request, url)
     const limit = resolveReplayLimit(url)
     const page = await this.sessions.readEventPage(
@@ -2203,6 +2229,46 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     return new Response(stream, {
       headers,
     })
+  }
+
+  /** Load a Studio chat's message pages only when that native session is opened. */
+  private async ensureStudioTranscript(sessionId: SessionId): Promise<void> {
+    const existing = this.studioTranscriptPromises.get(sessionId)
+    if (existing !== undefined) return await existing
+    const task = this.hydrateStudioTranscript(sessionId)
+      .catch((error: unknown) => {
+        console.warn('dsh-edge: Studio transcript import failed:', error instanceof Error ? error.message.slice(0, 200) : 'unknown')
+      })
+      .finally(() => { this.studioTranscriptPromises.delete(sessionId) })
+    this.studioTranscriptPromises.set(sessionId, task)
+    await task
+  }
+
+  private async hydrateStudioTranscript(sessionId: SessionId): Promise<void> {
+    const map = await this.ctx.storage.get<Record<string, { studioSessionId: string; loaded?: boolean }>>('dsh-edge:studio-transcript-map') ?? {}
+    const link = map[sessionId]
+    if (link === undefined || link.loaded === true) return
+    let messages: StudioChatMessage[] = []
+    let before: string | undefined
+    for (let page = 0; page < 20; page += 1) {
+      const query: Record<string, unknown> = { limit: 100, compact: 'true' }
+      if (before !== undefined) query.before = before
+      const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
+        tool: 'get_chat_sessions_sessionid_messages',
+        arguments: { sessionId: link.studioSessionId, query },
+      })
+      const parsed = studioChatMessagesFromResult(result)
+      messages = [...parsed.messages, ...messages]
+      if (!parsed.hasMore || parsed.nextBefore === undefined) break
+      before = parsed.nextBefore
+    }
+    if (messages.length > 0) await this.sessions.importStudioMessages(sessionId, messages)
+    const fresh = await this.ctx.storage.get<Record<string, { studioSessionId: string; loaded?: boolean }>>('dsh-edge:studio-transcript-map') ?? {}
+    const entry = fresh[sessionId]
+    if (entry !== undefined && entry.studioSessionId === link.studioSessionId) {
+      fresh[sessionId] = { ...entry, loaded: true }
+      await this.ctx.storage.put('dsh-edge:studio-transcript-map', fresh)
+    }
   }
 
   private async startTurn(request: Request, sessionId: SessionId): Promise<Response> {

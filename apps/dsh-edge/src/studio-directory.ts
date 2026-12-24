@@ -23,9 +23,29 @@ export interface StudioProjectSummary {
 export interface StudioChatSummary {
   id: string
   title: string
+  agentIdentifier?: string
   createdAt?: string
   lastActiveAt?: string
   agentName?: string
+}
+
+export interface StudioChatSessionRecord {
+  sessionId: string
+  title: string
+  agentIdentify?: string
+  createdAt?: string
+  updatedAt?: string
+}
+
+export interface StudioChatMessage {
+  role: string
+  content: string
+}
+
+export interface StudioChatMessagePage {
+  messages: StudioChatMessage[]
+  hasMore: boolean
+  nextBefore?: string
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -92,11 +112,49 @@ export function studioChatsFromResult(result: McpCallResult): StudioChatSummary[
     return [{
       id: String(row.id),
       title: row.title.trim().slice(0, 200) || 'Untitled chat',
+      ...(typeof row.agentIdentifier === 'string' ? { agentIdentifier: row.agentIdentifier } : {}),
       ...(typeof row.createdAt === 'string' ? { createdAt: row.createdAt } : {}),
       ...(typeof row.lastActiveAt === 'string' ? { lastActiveAt: row.lastActiveAt } : {}),
       ...(agent === undefined ? {} : { agentName: agent }),
     }]
   })
+}
+
+function studioDataObject(result: McpCallResult): Record<string, unknown> {
+  const value = studioResultJson(result)
+  if (isRecord(value) && isRecord(value.data)) return value.data
+  if (isRecord(value)) return value
+  throw new Error('AI Kit Studio returned an unexpected data shape.')
+}
+
+/** Real chat-session records (with the session id the message endpoint takes). */
+export function studioChatSessionRecordsFromResult(result: McpCallResult): StudioChatSessionRecord[] {
+  const data = studioDataObject(result)
+  if (!Array.isArray(data.sessions)) return []
+  return data.sessions.flatMap(row => {
+    if (!isRecord(row) || typeof row.sessionId !== 'string' || typeof row.title !== 'string') return []
+    return [{
+      sessionId: row.sessionId,
+      title: row.title.trim().slice(0, 200) || 'Untitled chat',
+      ...(typeof row.agentIdentify === 'string' ? { agentIdentify: row.agentIdentify } : {}),
+      ...(typeof row.createdAt === 'string' ? { createdAt: row.createdAt } : {}),
+      ...(typeof row.updatedAt === 'string' ? { updatedAt: row.updatedAt } : {}),
+    }]
+  })
+}
+
+/** One compact transcript page from a Studio chat Durable Object. */
+export function studioChatMessagesFromResult(result: McpCallResult): StudioChatMessagePage {
+  const data = studioDataObject(result)
+  const messages = Array.isArray(data.messages) ? data.messages.flatMap(row => {
+    if (!isRecord(row) || typeof row.role !== 'string' || typeof row.content !== 'string') return []
+    return [{ role: row.role, content: row.content }]
+  }) : []
+  return {
+    messages,
+    hasMore: data.hasMore === true,
+    ...(typeof data.nextBefore === 'string' ? { nextBefore: data.nextBefore } : {}),
+  }
 }
 
 export function studioProjectWorkspacePath(publicId: string): string {

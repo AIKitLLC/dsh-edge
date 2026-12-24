@@ -25,7 +25,7 @@ import type {
   ImageAttachmentRef,
 } from '@deepseek-ai/dsh-attachment'
 import { credentialRef, type CredentialInfo } from '@deepseek-ai/dsh-credentials'
-import LlmRuntime, { ReasoningEffortId, createUserMessage } from '@deepseek-ai/dsh-llm'
+import LlmRuntime, { ReasoningEffortId, createAssistantMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm/types'
 import MessageFeedbackService from '@deepseek-ai/dsh-message-feedback'
 import {
@@ -2038,6 +2038,61 @@ export class EdgeSessionStore {
       if (session.snapshotEvents().some(event => event.type === 'turn/start')) return
       session.append('turn/start', { turn: 0 })
       session.append('turn/end', { turn: 0, reason: { kind: 'completed' } })
+      await sessions.flush(session)
+    } finally {
+      await handle.dispose().catch(() => undefined)
+    }
+  }
+
+  /** Append a Studio transcript to an imported session as native user/assistant messages. */
+  async importStudioMessages(
+    sessionId: SessionId,
+    messages: readonly { role: string; content: string }[],
+  ): Promise<void> {
+    await this.ready
+    const { sessions } = await this.services()
+    const handle = await this.getOrResumeAgent(sessionId, '')
+    try {
+      const session = handle.agent.session
+      let turn = session.snapshotEvents().reduce((highest, event) => {
+        if (event.type === 'turn/start' || event.type === 'turn/end') return Math.max(highest, event.data.turn)
+        return highest
+      }, 0) + 1
+      let open = false
+      for (const message of messages) {
+        const text = message.content
+        if (message.role === 'user') {
+          if (open) {
+            session.append('turn/end', { turn, reason: { kind: 'completed' } })
+            turn += 1
+            open = false
+          }
+          session.append('turn/start', { turn })
+          open = true
+          session.append('user/message', createUserMessage({
+            content: [{ type: 'text', text }],
+            source: { kind: 'user' },
+          }), { surfaceOp: 'append' })
+        } else if (message.role === 'assistant') {
+          if (!open) {
+            session.append('turn/start', { turn })
+            open = true
+          }
+          session.append('assistant/message', {
+            turn,
+            step: 0,
+            message: createAssistantMessage({
+              content: [{ type: 'text', text }],
+              source: { provider: 'aikit-studio', model: 'studio-import' },
+            }),
+            stream: [],
+          }, { surfaceOp: 'append' })
+          session.append('turn/end', { turn, reason: { kind: 'completed' } })
+          turn += 1
+          open = false
+        }
+      }
+      if (open) session.append('turn/end', { turn, reason: { kind: 'completed' } })
       await sessions.flush(session)
     } finally {
       await handle.dispose().catch(() => undefined)
