@@ -649,14 +649,20 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     return { orgId, projects: studioProjectsFromResult(result) }
   }
 
-  /** Chat sessions belonging to one Studio project, for the Workspaces project-info panel. */
+  /** Every chat session belonging to one Studio project, paged for the browser directory cache. */
   async listStudioProjectChats(publicId: string): Promise<{ publicId: string; chats: StudioChatSummary[] }> {
     await this.requireStudioConnector()
     if (!/^[A-Za-z0-9_-]{1,80}$/u.test(publicId)) throw new Error('Invalid Studio project id.')
-    const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
-      tool: 'get_projects_publicid_chats', arguments: { publicId, query: { limit: 200, page: 1 } },
-    })
-    return { publicId, chats: studioChatsFromResult(result) }
+    const chats: StudioChatSummary[] = []
+    for (let page = 1; page <= 30; page += 1) {
+      const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
+        tool: 'get_projects_publicid_chats', arguments: { publicId, query: { limit: 200, page } },
+      })
+      const pageChats = studioChatsFromResult(result)
+      chats.push(...pageChats)
+      if (pageChats.length < 200) break
+    }
+    return { publicId, chats: [...new Map(chats.map(chat => [chat.id, chat])).values()] }
   }
 
   /** Whether a native session belongs to a Studio chat and has its transcript loaded. */
