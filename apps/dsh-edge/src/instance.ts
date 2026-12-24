@@ -699,6 +699,7 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     for (const record of records) if (record.agentIdentify !== undefined) recordsByAgent.set(record.agentIdentify, record)
     const chatSessions = await this.ctx.storage.get<Record<string, SessionId>>('dsh-edge:studio-chat-sessions') ?? {}
     const transcripts = await this.ctx.storage.get<Record<string, { studioSessionId: string; loaded?: boolean }>>('dsh-edge:studio-transcript-map') ?? {}
+    const failedLookups = await this.ctx.storage.get<Record<string, number>>('dsh-edge:studio-transcript-failed') ?? {}
     let created = 0
     for (const chat of chats) {
       const key = `${projectPublicId}:${chat.id}`
@@ -717,10 +718,13 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     }
     const unmapped = chats.filter(chat => {
       const sessionId = chatSessions[`${projectPublicId}:${chat.id}`]
-      return sessionId !== undefined && transcripts[sessionId] === undefined && chat.agentIdentifier !== undefined
+      return sessionId !== undefined && transcripts[sessionId] === undefined
+        && chat.agentIdentifier !== undefined && failedLookups[`${projectPublicId}:${chat.id}`] === undefined
     })
     let resolved = 0
-    await Promise.all(unmapped.slice(0, Math.max(0, Math.min(30, resolveLimit))).map(async chat => {
+    let failedNow = 0
+    const batch = unmapped.slice(0, Math.max(0, Math.min(30, resolveLimit)))
+    await Promise.all(batch.map(async chat => {
       try {
         const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
           tool: 'get_chat_sessions_by_agent_agentidentifier', arguments: { agentIdentifier: chat.agentIdentifier },
@@ -730,14 +734,20 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
         if (studioSessionId !== undefined && sessionId !== undefined) {
           transcripts[sessionId] = { studioSessionId, loaded: false }
           resolved += 1
+        } else {
+          failedLookups[`${projectPublicId}:${chat.id}`] = Date.now()
+          failedNow += 1
         }
       } catch (error) {
         console.warn(`dsh-edge: Studio transcript lookup for ${projectPublicId}:${chat.id} failed:`, error instanceof Error ? error.message.slice(0, 200) : 'unknown')
+        failedLookups[`${projectPublicId}:${chat.id}`] = Date.now()
+        failedNow += 1
       }
     }))
     await this.ctx.storage.put('dsh-edge:studio-chat-sessions', chatSessions)
     await this.ctx.storage.put('dsh-edge:studio-transcript-map', transcripts)
-    return { chats: chats.length, created, records: records.length, resolved, pending: Math.max(0, unmapped.length - resolved) }
+    if (failedNow > 0) await this.ctx.storage.put('dsh-edge:studio-transcript-failed', failedLookups)
+    return { chats: chats.length, created, records: records.length, resolved, pending: Math.max(0, unmapped.length - resolved - failedNow) }
   }
 
   /** Resolve the real Studio chat-session id for an agent-instance chat identifier. */
