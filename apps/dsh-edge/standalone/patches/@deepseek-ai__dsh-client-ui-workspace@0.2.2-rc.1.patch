@@ -1,18 +1,13 @@
 diff --git a/lib/client.js b/lib/client.js
 --- a/lib/client.js
 +++ b/lib/client.js
-@@ -3660,6 +3660,122 @@
+@@ -3660,6 +3660,61 @@
  		* @param props - composed slot props (shell owner share + store + injected actions).
  		* @returns the region element tree.
  		*/
 +		function StudioOrgSwitcher({ wide }) {
 +			const [state, setState] = react.useState({ phase: "loading", orgs: [], activeOrgId: null, error: "" });
 +			const [switching, setSwitching] = react.useState(false);
-+			const [projects, setProjects] = react.useState([]);
-+			const [projectsPhase, setProjectsPhase] = react.useState("idle");
-+			const [openProject, setOpenProject] = react.useState(null);
-+			const [chats, setChats] = react.useState({});
-+			const [chatLoading, setChatLoading] = react.useState(null);
 +			react.useEffect(() => {
 +				let cancelled = false;
 +				fetch("/api/studio/orgs", { credentials: "same-origin" }).then(async (response) => {
@@ -28,20 +23,6 @@ diff --git a/lib/client.js b/lib/client.js
 +				});
 +				return () => { cancelled = true; };
 +			}, []);
-+			react.useEffect(() => {
-+				if (state.phase !== "ready" || state.activeOrgId === null) {
-+					setProjects([]); setProjectsPhase("idle"); return;
-+				}
-+				let cancelled = false;
-+				setProjectsPhase("loading");
-+				fetch("/api/studio/projects", { credentials: "same-origin" }).then(async (response) => {
-+					const payload = await response.json().catch(() => ({}));
-+					if (cancelled) return;
-+					if (!response.ok || !Array.isArray(payload.projects)) { setProjectsPhase("error"); return; }
-+					setProjects(payload.projects); setProjectsPhase("ready");
-+				}).catch(() => { if (!cancelled) setProjectsPhase("error"); });
-+				return () => { cancelled = true; };
-+			}, [state.phase, state.activeOrgId]);
 +			if (!wide) return null;
 +			const onChange = async (event) => {
 +				const organizationId = Number(event.target.value);
@@ -61,41 +42,6 @@ diff --git a/lib/client.js b/lib/client.js
 +					setState((previous) => ({ ...previous, error: error instanceof Error ? error.message : "Could not load Studio projects." }));
 +				}
 +			};
-+			const toggleProject = async (publicId) => {
-+				if (openProject === publicId) { setOpenProject(null); return; }
-+				setOpenProject(publicId);
-+				if (chats[publicId] !== undefined || chatLoading === publicId) return;
-+				setChatLoading(publicId);
-+				try {
-+					const response = await fetch("/api/studio/projects/" + encodeURIComponent(publicId) + "/chats", { credentials: "same-origin" });
-+					const payload = await response.json().catch(() => ({}));
-+					if (!response.ok || !Array.isArray(payload.chats)) throw new Error(payload.error || "Could not load chat sessions.");
-+					setChats((previous) => ({ ...previous, [publicId]: payload.chats }));
-+				} catch (error) {
-+					setChats((previous) => ({ ...previous, [publicId]: [{ id: "error", title: error instanceof Error ? error.message : "Could not load chat sessions." }] }));
-+				} finally { setChatLoading(null); }
-+			};
-+			const projectRows = projects.map((project) => (0, react_jsx_runtime.jsxs)("div", {
-+				style: { marginTop: "5px" },
-+				children: [
-+					(0, react_jsx_runtime.jsx)("button", {
-+						type: "button",
-+						onClick: () => { toggleProject(project.publicId); },
-+						style: { width: "100%", textAlign: "left", background: "transparent", border: "none", padding: "2px 0", color: "inherit", font: "inherit", cursor: "pointer" },
-+						children: project.title + " · " + (project.chatCount ?? 0) + " chats"
-+					}),
-+					openProject === project.publicId ? (0, react_jsx_runtime.jsxs)("div", {
-+						style: { padding: "3px 0 4px 6px", opacity: 0.9, fontSize: "11px" },
-+						children: [
-+							project.description ? (0, react_jsx_runtime.jsx)("p", { style: { margin: "2px 0" }, children: project.description }) : null,
-+							(0, react_jsx_runtime.jsx)("p", { style: { margin: "2px 0", opacity: 0.65 }, children: [project.type, project.status, project.updatedAt].filter(Boolean).join(" · ") }),
-+							chatLoading === project.publicId ? (0, react_jsx_runtime.jsx)("span", { children: "Loading chat sessions…" })
-+								: (chats[project.publicId] || []).length === 0 ? (0, react_jsx_runtime.jsx)("span", { children: "No chat sessions." })
-+								: (0, react_jsx_runtime.jsx)("ul", { style: { margin: "2px 0", paddingLeft: "16px" }, children: (chats[project.publicId] || []).map((chat) => (0, react_jsx_runtime.jsx)("li", { style: { margin: "2px 0" }, children: chat.title + (chat.lastActiveAt ? " · " + chat.lastActiveAt.slice(0, 10) : "") }, chat.id)) })
-+						]
-+					}) : null
-+				]
-+			}, project.publicId));
 +			return (0, react_jsx_runtime.jsxs)("div", {
 +				style: { margin: "4px 8px 8px", display: "flex", flexDirection: "column", gap: "4px" },
 +				children: [
@@ -110,21 +56,14 @@ diff --git a/lib/client.js b/lib/client.js
 +							...state.orgs.map((org) => (0, react_jsx_runtime.jsx)("option", { value: String(org.id), children: org.name }, String(org.id)))
 +						]
 +					}),
-+					state.error ? (0, react_jsx_runtime.jsxs)("div", { role: "alert", style: { fontSize: "11px", color: "#e07979", display: "flex", flexDirection: "column", gap: "3px" }, children: [(0, react_jsx_runtime.jsx)("span", { children: state.error }), (0, react_jsx_runtime.jsx)("a", { href: "/api/auth/mcp/start", style: { color: "#8eb4ff", textDecoration: "underline" }, children: "Reconnect AI Kit Studio" })] }) : null,
-+					state.phase === "ready" && state.activeOrgId !== null ? (0, react_jsx_runtime.jsxs)("details", { style: { fontSize: "11px", marginTop: "2px" }, children: [
-+						(0, react_jsx_runtime.jsx)("summary", { children: "Studio projects & chats" }),
-+						projectsPhase === "loading" ? (0, react_jsx_runtime.jsx)("span", { children: "Loading project info…" })
-+							: projectsPhase === "error" ? (0, react_jsx_runtime.jsx)("span", { children: "Could not load project info." })
-+							: projects.length === 0 ? (0, react_jsx_runtime.jsx)("span", { children: "No projects in this organization." })
-+							: (0, react_jsx_runtime.jsx)("div", { children: projectRows })
-+					] }) : null
++					state.error ? (0, react_jsx_runtime.jsxs)("div", { role: "alert", style: { fontSize: "11px", color: "#e07979", display: "flex", flexDirection: "column", gap: "3px" }, children: [(0, react_jsx_runtime.jsx)("span", { children: state.error }), (0, react_jsx_runtime.jsx)("a", { href: "/api/auth/mcp/start", style: { color: "#8eb4ff", textDecoration: "underline" }, children: "Reconnect AI Kit Studio" })] }) : null
 +				]
 +			});
 +		}
  		function WorkspaceBrowser({ wide, usePanelInfo, expandSidebar, useSessions, useSessionStatus, useRemoteAccess, useSessionAccess, useWorkspaceAccess, useWorkspaces, useStore, actions, startSession, open, requestSessionRename, notifyArchivedNotOpenable, renameWorkspace, useWorkspaceActionRequest, settleWorkspaceAction, deleteWorkspace, insertWorkspaceBefore, unarchiveSession, createWorkspace, searchSessions, searchResultLimit, useDirectoryFlow, useHostInfo, useShortcuts, useWorkspaceShortcuts, requestSearch, requestAddWorkspace, closeAddWorkspace, setDirectoryBusy, renderSlot, openSessionMenu, openWorkspaceMenu, useContextMenuTarget, useContextMenu, t }) {
  			const home = useHostInfo((info) => info.home);
  			const shortcuts = useShortcuts((rows) => rows);
-@@ -3941,6 +4057,9 @@
+@@ -3941,6 +3996,9 @@
  			return (0, react_jsx_runtime.jsxs)("div", {
  				className: clsx(WorkspaceBrowser_module_css_default.root, !wide && WorkspaceBrowser_module_css_default.rail),
  				children: [

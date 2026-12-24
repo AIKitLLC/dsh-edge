@@ -513,7 +513,7 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
   }
 
   /** Replace the managed project workspaces with the selected Studio organization's projects. */
-  async selectStudioOrganization(organizationId: number): Promise<{ projectCount: number }> {
+  async selectStudioOrganization(organizationId: number): Promise<{ projectCount: number; chatCount: number }> {
     await this.requireStudioConnector()
     if (!Number.isSafeInteger(organizationId) || organizationId <= 0) throw new Error('Invalid Studio organization id.')
     const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
@@ -521,17 +521,42 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     })
     const projects = studioProjectsFromResult(result)
     const registry = await this.sessions.workspaceRegistry()
+    const chatSessions = await this.ctx.storage.get<Record<string, SessionId>>('dsh-edge:studio-chat-sessions') ?? {}
+    const knownSessions = new Set((await this.sessions.listApiSessions()).map(session => session.id))
     const wanted = new Set(projects.map(project => studioProjectWorkspacePath(project.publicId)))
     for (const entity of registry.list()) {
       if (entity.path.startsWith('/workspace/studio/') && !wanted.has(entity.path)) await registry.delete(entity.id)
     }
+    let chatCount = 0
     for (const project of projects) {
       const path = studioProjectWorkspacePath(project.publicId)
       const entity = await registry.resolveByPath(path) ?? await registry.create(path)
       if (entity.title !== project.title) await entity.setTitle(project.title)
+      let chats: StudioChatSummary[] = []
+      try {
+        const chatResult = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
+          tool: 'get_projects_publicid_chats', arguments: { publicId: project.publicId, query: { limit: 200, page: 1 } },
+        })
+        chats = studioChatsFromResult(chatResult)
+      } catch (error) {
+        console.warn(`dsh-edge: Studio chat sessions for project ${project.publicId} failed:`, error instanceof Error ? error.message.slice(0, 200) : 'unknown')
+      }
+      for (const chat of chats) {
+        const key = `${project.publicId}:${chat.id}`
+        let sessionId = chatSessions[key]
+        if (sessionId === undefined || !knownSessions.has(sessionId)) {
+          const created = await this.sessions.createSession({ title: chat.title, cwd: path })
+          sessionId = created.id
+          chatSessions[key] = sessionId
+          knownSessions.add(sessionId)
+        }
+        if (!entity.sessionIds.includes(sessionId)) await entity.attachSession(sessionId)
+        chatCount += 1
+      }
     }
+    await this.ctx.storage.put('dsh-edge:studio-chat-sessions', chatSessions)
     await this.ctx.storage.put('dsh-edge:studio-organization', organizationId)
-    return { projectCount: projects.length }
+    return { projectCount: projects.length, chatCount }
   }
 
   /** Project information for the organization selected for Workspaces. */
