@@ -530,7 +530,9 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     const projects = studioProjectsFromResult(result)
     const registry = await this.sessions.workspaceRegistry()
     const chatSessions = await this.ctx.storage.get<Record<string, SessionId>>('dsh-edge:studio-chat-sessions') ?? {}
-    const knownSessions = new Set((await this.sessions.listApiSessions()).map(session => session.id))
+    const existingSessions = await this.sessions.listApiSessions()
+    const knownSessions = new Set(existingSessions.map(session => session.id))
+    const blankSessions = new Set(existingSessions.filter(session => session.blank).map(session => session.id))
     const wanted = new Set(projects.map(project => studioProjectWorkspacePath(project.publicId)))
     for (const entity of registry.list()) {
       if (entity.path.startsWith('/workspace/studio/') && !wanted.has(entity.path)) await registry.delete(entity.id)
@@ -552,8 +554,12 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
       for (const chat of chats) {
         const key = `${project.publicId}:${chat.id}`
         let sessionId = chatSessions[key]
+        if (sessionId !== undefined && knownSessions.has(sessionId) && blankSessions.has(sessionId)) {
+          await this.sessions.markImportedSession(sessionId)
+          blankSessions.delete(sessionId)
+        }
         if (sessionId === undefined || !knownSessions.has(sessionId)) {
-          const created = await this.sessions.createSession({ title: chat.title, cwd: path })
+          const created = await this.sessions.createSession({ title: chat.title, cwd: path, imported: true })
           sessionId = created.id
           chatSessions[key] = sessionId
           knownSessions.add(sessionId)

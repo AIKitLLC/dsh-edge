@@ -1989,7 +1989,7 @@ export class EdgeSessionStore {
     return surfaceImage === true || effectiveInboxContainsImage(inbox)
   }
 
-  async createSession(input: CreateEdgeSessionInput & { cwd?: string }): Promise<EdgeSession> {
+  async createSession(input: CreateEdgeSessionInput & { cwd?: string; imported?: boolean }): Promise<EdgeSession> {
     const { agents, sessions } = await this.services()
     const title = normalizeSessionTitle(input.title, MAX_TITLE_BYTES)
     if (title.length === 0) {
@@ -2014,6 +2014,10 @@ export class EdgeSessionStore {
         messageSeqs: [],
         source: { kind: 'user' },
       })
+      if (input.imported === true) {
+        session.append('turn/start', { turn: 0 })
+        session.append('turn/end', { turn: 0, reason: { kind: 'completed' } })
+      }
       await sessions.flush(session)
       return summarize(session.header, session.snapshotEvents())
     } finally {
@@ -2021,6 +2025,22 @@ export class EdgeSessionStore {
       await handle.dispose().catch((disposeError: unknown) => {
         console.error('dsh-edge failed to release the created session.', disposeError)
       })
+    }
+  }
+
+  /** Mark an already-created Studio-imported session as an ordinary visible session. */
+  async markImportedSession(sessionId: SessionId): Promise<void> {
+    await this.ready
+    const { sessions } = await this.services()
+    const handle = await this.getOrResumeAgent(sessionId, '')
+    try {
+      const session = handle.agent.session
+      if (session.snapshotEvents().some(event => event.type === 'turn/start')) return
+      session.append('turn/start', { turn: 0 })
+      session.append('turn/end', { turn: 0, reason: { kind: 'completed' } })
+      await sessions.flush(session)
+    } finally {
+      await handle.dispose().catch(() => undefined)
     }
   }
 

@@ -1,10 +1,79 @@
 diff --git a/lib/client.js b/lib/client.js
 --- a/lib/client.js
 +++ b/lib/client.js
-@@ -3660,6 +3660,61 @@
+@@ -3660,6 +3660,133 @@
  		* @param props - composed slot props (shell owner share + store + injected actions).
  		* @returns the region element tree.
  		*/
++		const studioCacheDbName = "dsh-studio-directory";
++		let studioRulEnginePromise;
++		function studioCacheDb() {
++			return new Promise((resolve, reject) => {
++				const request = indexedDB.open(studioCacheDbName, 1);
++				request.onupgradeneeded = () => { if (!request.result.objectStoreNames.contains("records")) request.result.createObjectStore("records"); };
++				request.onsuccess = () => resolve(request.result);
++				request.onerror = () => reject(request.error);
++			});
++		}
++		async function studioCacheRead(key) {
++			const db = await studioCacheDb();
++			try {
++				return await new Promise((resolve, reject) => {
++					const tx = db.transaction("records", "readonly");
++					const request = tx.objectStore("records").get(key);
++					tx.oncomplete = () => resolve(request.result);
++					tx.onerror = () => reject(tx.error);
++					tx.onabort = () => reject(tx.error || new Error("cache read aborted"));
++				});
++			} finally { db.close(); }
++		}
++		async function studioCacheWrite(key, value) {
++			const db = await studioCacheDb();
++			try {
++				await new Promise((resolve, reject) => {
++					const tx = db.transaction("records", "readwrite");
++					tx.objectStore("records").put(value, key);
++					tx.oncomplete = () => resolve();
++					tx.onerror = () => reject(tx.error);
++					tx.onabort = () => reject(tx.error || new Error("cache write aborted"));
++				});
++			} finally { db.close(); }
++		}
++		async function studioRulEngine() {
++			if (!studioRulEnginePromise) studioRulEnginePromise = import("/rul-sqlite/rul_sqlite_wasm.js").then(async (mod) => { await mod.default(); return mod; });
++			return await studioRulEnginePromise;
++		}
++		async function studioCacheRefresh(orgId, orgs) {
++			try {
++				const projectsResponse = await fetch("/api/studio/projects", { credentials: "same-origin" });
++				if (!projectsResponse.ok) return;
++				const projectsPayload = await projectsResponse.json().catch(() => ({}));
++				const projects = Array.isArray(projectsPayload.projects) ? projectsPayload.projects : [];
++				const chats = {};
++				for (const project of projects) {
++					const chatsResponse = await fetch("/api/studio/projects/" + encodeURIComponent(project.publicId) + "/chats", { credentials: "same-origin" });
++					if (!chatsResponse.ok) continue;
++					const chatsPayload = await chatsResponse.json().catch(() => ({}));
++					chats[project.publicId] = Array.isArray(chatsPayload.chats) ? chatsPayload.chats : [];
++				}
++				const mod = await studioRulEngine();
++				const engine = new mod.Engine();
++				engine.create_table("studio_projects");
++				const ids = new Float64Array(projects.length);
++				const counts = new Float64Array(projects.length);
++				projects.forEach((project, index) => { ids[index] = index + 1; counts[index] = (chats[project.publicId] || []).length; });
++				engine.add_column("studio_projects", ids);
++				engine.add_column("studio_projects", counts);
++				engine.build_pk_index("studio_projects", 0);
++				const projectCount = engine.count("studio_projects");
++				const chatCount = engine.sum("studio_projects", 1);
++				const savedAt = Date.now();
++				await studioCacheWrite("orgs", { orgs, activeOrgId: orgId, savedAt });
++				await studioCacheWrite("directory:" + orgId, { orgId, orgs, projects, chats, savedAt, stats: { projectCount, chatCount }, frames: { ids: ids.buffer, counts: counts.buffer } });
++				window.__DSH_STUDIO_CACHE__ = { engine, orgId, orgs, projects, chats, savedAt, projectCount, chatCount };
++				console.info("dsh-edge: Studio directory cached with rul-sqlite", { orgId, projectCount, chatCount });
++			} catch (error) { console.warn("dsh-edge: Studio browser cache failed", error instanceof Error ? error.message : String(error)); }
++		}
 +		function StudioOrgSwitcher({ wide }) {
 +			const [state, setState] = react.useState({ phase: "loading", orgs: [], activeOrgId: null, error: "" });
 +			const [switching, setSwitching] = react.useState(false);
@@ -23,6 +92,9 @@ diff --git a/lib/client.js b/lib/client.js
 +				});
 +				return () => { cancelled = true; };
 +			}, []);
++			react.useEffect(() => {
++				if (state.phase === "ready" && state.activeOrgId !== null) void studioCacheRefresh(state.activeOrgId, state.orgs);
++			}, [state.phase, state.activeOrgId]);
 +			if (!wide) return null;
 +			const onChange = async (event) => {
 +				const organizationId = Number(event.target.value);
@@ -63,7 +135,7 @@ diff --git a/lib/client.js b/lib/client.js
  		function WorkspaceBrowser({ wide, usePanelInfo, expandSidebar, useSessions, useSessionStatus, useRemoteAccess, useSessionAccess, useWorkspaceAccess, useWorkspaces, useStore, actions, startSession, open, requestSessionRename, notifyArchivedNotOpenable, renameWorkspace, useWorkspaceActionRequest, settleWorkspaceAction, deleteWorkspace, insertWorkspaceBefore, unarchiveSession, createWorkspace, searchSessions, searchResultLimit, useDirectoryFlow, useHostInfo, useShortcuts, useWorkspaceShortcuts, requestSearch, requestAddWorkspace, closeAddWorkspace, setDirectoryBusy, renderSlot, openSessionMenu, openWorkspaceMenu, useContextMenuTarget, useContextMenu, t }) {
  			const home = useHostInfo((info) => info.home);
  			const shortcuts = useShortcuts((rows) => rows);
-@@ -3941,6 +3996,9 @@
+@@ -3941,6 +4068,9 @@
  			return (0, react_jsx_runtime.jsxs)("div", {
  				className: clsx(WorkspaceBrowser_module_css_default.root, !wide && WorkspaceBrowser_module_css_default.rail),
  				children: [
