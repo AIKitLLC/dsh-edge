@@ -672,6 +672,19 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     return link === undefined ? { studio: false, loaded: false } : { studio: true, loaded: link.loaded === true }
   }
 
+  /** Native Studio-backed sessions whose message details have not been imported yet. */
+  async listUnloadedStudioSessions(): Promise<string[]> {
+    const transcripts = await this.ctx.storage.get<Record<string, { studioSessionId: string; loaded?: boolean }>>('dsh-edge:studio-transcript-map') ?? {}
+    return Object.entries(transcripts).flatMap(([sessionId, link]) => link.loaded === true ? [] : [sessionId])
+  }
+
+  /** Hydrate one Studio session; safe to call repeatedly while the browser drains the queue. */
+  async hydrateStudioSession(sessionId: string): Promise<{ loaded: boolean }> {
+    await this.ensureStudioTranscript(SessionId(sessionId))
+    const transcripts = await this.ctx.storage.get<Record<string, { studioSessionId: string; loaded?: boolean }>>('dsh-edge:studio-transcript-map') ?? {}
+    return { loaded: transcripts[sessionId]?.loaded === true }
+  }
+
   private async requireStudioConnector(): Promise<void> {
     const server = (await this.sessions.getMcpServers()).find(entry => entry.serverName === 'aikit-studio')
     if (server === undefined) {

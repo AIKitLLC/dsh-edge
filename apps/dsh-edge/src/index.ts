@@ -134,6 +134,22 @@ export default {
           return jsonResponse({ error: error instanceof Error ? error.message : 'Could not load Studio session status.' }, 502)
         }
       }
+      if (request.method === 'GET' && url.pathname === '/api/studio/unloaded-sessions') {
+        try {
+          return jsonResponse({ sessionIds: await instanceStub.listUnloadedStudioSessions() })
+        } catch (error) {
+          return jsonResponse({ error: error instanceof Error ? error.message : 'Could not list unloaded Studio sessions.' }, 502)
+        }
+      }
+      if (request.method === 'POST' && url.pathname === '/api/studio/hydrate-session') {
+        try {
+          const body = await readJsonObject(request, 4_096)
+          if (typeof body.sessionId !== 'string' || body.sessionId === '') return jsonResponse({ error: 'sessionId is required.' }, 400)
+          return jsonResponse(await instanceStub.hydrateStudioSession(body.sessionId))
+        } catch (error) {
+          return jsonResponse({ error: error instanceof Error ? error.message : 'Could not hydrate Studio session.' }, 502)
+        }
+      }
       if (request.method === 'POST' && url.pathname === '/api/studio/select-org') {
         try {
           const body = await readJsonObject(request, 4_096)

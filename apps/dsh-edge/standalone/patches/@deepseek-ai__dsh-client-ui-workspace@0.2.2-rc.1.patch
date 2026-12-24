@@ -10,10 +10,33 @@ diff --git a/lib/client.js b/lib/client.js
  					},
  					...getTriggerProps(row.blank ? void 0 : {
  						kind: "session",
-@@ -3660,7 +3660,190 @@
+@@ -3660,7 +3660,216 @@
  		* @param props - composed slot props (shell owner share + store + injected actions).
  		* @returns the region element tree.
  		*/
++		let studioHydrationStarted = false;
++		async function hydrateStudioQueue() {
++			if (studioHydrationStarted) return;
++			studioHydrationStarted = true;
++			try {
++				const listResponse = await fetch("/api/studio/unloaded-sessions", { credentials: "same-origin" });
++				if (!listResponse.ok) return;
++				const listPayload = await listResponse.json().catch(() => ({}));
++				const ids = Array.isArray(listPayload.sessionIds) ? listPayload.sessionIds : [];
++				if (ids.length === 0) return;
++				console.info("dsh-edge: hydrating Studio chat messages", { count: ids.length });
++				let next = 0;
++				const worker = async () => {
++					while (next < ids.length) {
++						const sessionId = ids[next++];
++						try { await fetch("/api/studio/hydrate-session", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId }) }); } catch (error) { /* retry on next page load */ }
++					}
++				};
++				await Promise.all([worker(), worker(), worker()]);
++				console.info("dsh-edge: Studio chat message hydration pass finished", { count: ids.length });
++			} catch (error) { console.warn("dsh-edge: Studio chat hydration queue failed", error instanceof Error ? error.message : String(error)); }
++			finally { studioHydrationStarted = false; }
++		}
 +		let studioLoadingStyleAdded = false;
 +		function showStudioLoadingOverlay() {
 +			if (!studioLoadingStyleAdded) {
@@ -145,6 +168,9 @@ diff --git a/lib/client.js b/lib/client.js
 +			react.useEffect(() => {
 +				if (state.phase === "ready" && state.activeOrgId !== null) void studioCacheRefresh(state.activeOrgId, state.orgs);
 +			}, [state.phase, state.activeOrgId]);
++			react.useEffect(() => {
++				if (state.phase === "ready") void hydrateStudioQueue();
++			}, [state.phase]);
 +			if (!wide) return null;
 +			const onChange = async (event) => {
 +				const organizationId = Number(event.target.value);
@@ -201,7 +227,7 @@ diff --git a/lib/client.js b/lib/client.js
  			const home = useHostInfo((info) => info.home);
  			const shortcuts = useShortcuts((rows) => rows);
  			const searchShortcut = shortcuts.find((row) => row.id === "session.search");
-@@ -3941,6 +4124,9 @@
+@@ -3941,6 +4150,9 @@
  			return (0, react_jsx_runtime.jsxs)("div", {
  				className: clsx(WorkspaceBrowser_module_css_default.root, !wide && WorkspaceBrowser_module_css_default.rail),
  				children: [
