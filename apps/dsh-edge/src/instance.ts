@@ -469,6 +469,7 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     },
   })
   private readonly apiFetch = (request: Request) => dispatchEdgeApi(this.api, request)
+  private studioChatImportInFlight: Promise<unknown> | undefined
 
   constructor(ctx: DurableObjectState, env: EdgeEnv) {
     super(ctx, env)
@@ -509,6 +510,13 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     })
     const orgs = studioOrganizationsFromResult(result)
     const activeOrgId = await this.ctx.storage.get<number>('dsh-edge:studio-organization') ?? null
+    const importedOrgId = await this.ctx.storage.get<number>('dsh-edge:studio-chat-import-org') ?? null
+    if (activeOrgId !== null && importedOrgId !== activeOrgId && this.studioChatImportInFlight === undefined) {
+      this.studioChatImportInFlight = this.selectStudioOrganization(activeOrgId)
+        .catch((error: unknown) => console.warn('dsh-edge: automatic Studio chat import failed:', error instanceof Error ? error.message.slice(0, 200) : 'unknown'))
+        .finally(() => { this.studioChatImportInFlight = undefined })
+      this.ctx.waitUntil(this.studioChatImportInFlight)
+    }
     return { orgs, activeOrgId }
   }
 
@@ -556,6 +564,7 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     }
     await this.ctx.storage.put('dsh-edge:studio-chat-sessions', chatSessions)
     await this.ctx.storage.put('dsh-edge:studio-organization', organizationId)
+    await this.ctx.storage.put('dsh-edge:studio-chat-import-org', organizationId)
     return { projectCount: projects.length, chatCount }
   }
 
