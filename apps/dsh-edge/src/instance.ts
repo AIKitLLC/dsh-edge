@@ -39,7 +39,7 @@ import { normalizeSessionTitle } from '@deepseek-ai/dsh-session-title'
 import { DurableObject } from 'cloudflare:workers'
 import { OWNER_SESSION_EXPIRY_HEADER } from './auth.ts'
 import type { StudioMcpConnectionInput } from './mcp-login.ts'
-import { studioChatMessagesFromResult, studioChatsFromResult, studioChatSessionRecordsFromResult, studioOrganizationsFromResult, studioProjectsFromResult, studioProjectWorkspacePath, type StudioChatMessage, type StudioChatSummary, type StudioOrganizationSummary, type StudioProjectSummary } from './studio-directory.ts'
+import { studioChatMessagesFromResult, studioChatsFromResult, studioChatSessionRecordsFromResult, studioOrganizationsFromResult, studioProjectsFromResult, studioProjectWorkspacePath, type StudioChatMessage, type StudioChatSessionRecord, type StudioChatSummary, type StudioOrganizationSummary, type StudioProjectSummary } from './studio-directory.ts'
 import { CONTAINER_MAX_CONCURRENT_COMMANDS, ContainerActivity } from './container-activity.ts'
 import { resolveEdgeRuntimeBackends } from './runtime-backends.ts'
 import { LIGHT_SHELL_COMMANDS, routeBashCommand } from './bash-routing.ts'
@@ -521,7 +521,7 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     return { orgs, activeOrgId }
   }
 
-  /** Replace the managed project workspaces with the selected Studio organization's projects. */
+  /** Replace managed project workspaces with the selected Studio org's projects, ordered by latest activity. */
   async selectStudioOrganization(organizationId: number): Promise<{ projectCount: number; chatCount: number }> {
     await this.requireStudioConnector()
     if (!Number.isSafeInteger(organizationId) || organizationId <= 0) throw new Error('Invalid Studio organization id.')
@@ -539,21 +539,31 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     for (const entity of registry.list()) {
       if (entity.path.startsWith('/workspace/studio/') && !wanted.has(entity.path)) await registry.delete(entity.id)
     }
-    let chatCount = 0
+    const ts = (value: string | undefined): number => {
+      if (value === undefined) return 0
+      const parsed = Date.parse(value)
+      return Number.isFinite(parsed) ? parsed : 0
+    }
+    type Plan = { project: StudioProjectSummary; chats: StudioChatSummary[]; recordsByAgent: Map<string, StudioChatSessionRecord>; lastActive: number }
+    const plans: Plan[] = []
     for (const project of projects) {
-      const path = studioProjectWorkspacePath(project.publicId)
-      const entity = await registry.resolveByPath(path) ?? await registry.create(path)
-      if (entity.title !== project.title) await entity.setTitle(project.title)
       let chats: StudioChatSummary[] = []
-      try {
-        const chatResult = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
-          tool: 'get_projects_publicid_chats', arguments: { publicId: project.publicId, query: { limit: 200, page: 1 } },
-        })
-        chats = studioChatsFromResult(chatResult)
-      } catch (error) {
-        console.warn(`dsh-edge: Studio chat sessions for project ${project.publicId} failed:`, error instanceof Error ? error.message.slice(0, 200) : 'unknown')
+      for (let page = 1; page <= 30; page += 1) {
+        let chatResult
+        try {
+          chatResult = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
+            tool: 'get_projects_publicid_chats', arguments: { publicId: project.publicId, query: { limit: 200, page } },
+          })
+        } catch (error) {
+          console.warn(`dsh-edge: Studio chat sessions for project ${project.publicId} page ${page} failed:`, error instanceof Error ? error.message.slice(0, 200) : 'unknown')
+          break
+        }
+        const pageChats = studioChatsFromResult(chatResult)
+        chats.push(...pageChats)
+        if (pageChats.length < 200) break
       }
-      let records: import('./studio-directory.ts').StudioChatSessionRecord[] = []
+      chats = [...new Map(chats.map(chat => [chat.id, chat])).values()]
+      let records: StudioChatSessionRecord[] = []
       try {
         const recordsResult = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
           tool: 'get_chat_sessions_project_projectid', arguments: { projectId: project.publicId },
@@ -562,8 +572,30 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
       } catch (error) {
         console.warn(`dsh-edge: Studio chat-session records for project ${project.publicId} failed:`, error instanceof Error ? error.message.slice(0, 200) : 'unknown')
       }
-      const recordsByAgent = new Map(records.flatMap(record => record.agentIdentify === undefined ? [] : [[record.agentIdentify, record] as const]))
-      for (const chat of chats) {
+      const recordsByAgent = new Map<string, StudioChatSessionRecord>()
+      for (const record of records) if (record.agentIdentify !== undefined) recordsByAgent.set(record.agentIdentify, record)
+      let lastActive = ts(project.updatedAt)
+      for (const chat of chats) lastActive = Math.max(lastActive, ts(chat.lastActiveAt), ts(chat.createdAt))
+      for (const record of records) lastActive = Math.max(lastActive, ts(record.updatedAt), ts(record.createdAt))
+      plans.push({ project, chats, recordsByAgent, lastActive })
+    }
+    plans.sort((a, b) => b.lastActive - a.lastActive || a.project.title.localeCompare(b.project.title))
+    const workspaceIds: WorkspaceId[] = []
+    let chatCount = 0
+    for (const plan of plans) {
+      const project = plan.project
+      const path = studioProjectWorkspacePath(project.publicId)
+      const entity = await registry.resolveByPath(path) ?? await registry.create(path)
+      if (entity.title !== project.title) await entity.setTitle(project.title)
+      const orderedChats = plan.chats.map(chat => {
+        const record = chat.agentIdentifier === undefined ? undefined : plan.recordsByAgent.get(chat.agentIdentifier)
+        return {
+          chat, record,
+          activity: Math.max(ts(chat.lastActiveAt), ts(chat.createdAt), ts(record?.updatedAt), ts(record?.createdAt)),
+        }
+      }).sort((a, b) => b.activity - a.activity || a.chat.title.localeCompare(b.chat.title))
+      const orderedSessionIds: SessionId[] = []
+      for (const { chat, record } of orderedChats) {
         const key = `${project.publicId}:${chat.id}`
         let sessionId = chatSessions[key]
         if (sessionId !== undefined && knownSessions.has(sessionId) && blankSessions.has(sessionId)) {
@@ -577,16 +609,28 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
           knownSessions.add(sessionId)
         }
         if (!entity.sessionIds.includes(sessionId)) await entity.attachSession(sessionId)
-        const record = chat.agentIdentifier === undefined ? undefined : recordsByAgent.get(chat.agentIdentifier)
         if (record !== undefined) {
           const previous = transcripts[sessionId]
           transcripts[sessionId] = previous?.studioSessionId === record.sessionId
             ? previous
             : { studioSessionId: record.sessionId, loaded: false }
         }
+        orderedSessionIds.push(sessionId)
         chatCount += 1
       }
+      const included = new Set(orderedSessionIds)
+      const current = entity.sessionIds.filter(id => included.has(id))
+      if (orderedSessionIds.length > 1
+        && (current.length !== orderedSessionIds.length || current.some((id, index) => id !== orderedSessionIds[index]))) {
+        try {
+          for (const id of orderedSessionIds) await entity.insertSessionBefore(id)
+        } catch (error) {
+          console.warn(`dsh-edge: Studio session ordering for project ${project.publicId} failed:`, error instanceof Error ? error.message.slice(0, 200) : 'unknown')
+        }
+      }
+      workspaceIds.push(entity.id)
     }
+    for (const id of workspaceIds) await registry.insertBefore(id)
     await this.ctx.storage.put('dsh-edge:studio-chat-sessions', chatSessions)
     await this.ctx.storage.put('dsh-edge:studio-transcript-map', transcripts)
     await this.ctx.storage.put('dsh-edge:studio-organization', organizationId)
