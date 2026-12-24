@@ -672,6 +672,54 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     return link === undefined ? { studio: false, loaded: false } : { studio: true, loaded: link.loaded === true }
   }
 
+  /** Import one 200-chat Studio page into its existing project workspace; safe to retry. */
+  async syncStudioChatPage(projectPublicId: string, page: number): Promise<{ chats: number; created: number }> {
+    await this.requireStudioConnector()
+    if (!/^[A-Za-z0-9_-]{1,80}$/u.test(projectPublicId)) throw new Error('Invalid Studio project id.')
+    if (!Number.isSafeInteger(page) || page < 1 || page > 30) throw new Error('Invalid Studio chat page.')
+    const path = studioProjectWorkspacePath(projectPublicId)
+    const registry = await this.sessions.workspaceRegistry()
+    const entity = await registry.resolveByPath(path)
+    if (entity === undefined) throw new Error('Project workspace is not synced; select the organization again.')
+    const pageResult = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
+      tool: 'get_projects_publicid_chats', arguments: { publicId: projectPublicId, query: { limit: 200, page } },
+    })
+    const chats = studioChatsFromResult(pageResult)
+    if (chats.length === 0) return { chats: 0, created: 0 }
+    let records: StudioChatSessionRecord[] = []
+    try {
+      const recordsResult = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
+        tool: 'get_chat_sessions_project_projectid', arguments: { projectId: projectPublicId },
+      })
+      records = studioChatSessionRecordsFromResult(recordsResult)
+    } catch (error) {
+      console.warn(`dsh-edge: Studio chat-session records for project ${projectPublicId} failed:`, error instanceof Error ? error.message.slice(0, 200) : 'unknown')
+    }
+    const recordsByAgent = new Map<string, StudioChatSessionRecord>()
+    for (const record of records) if (record.agentIdentify !== undefined) recordsByAgent.set(record.agentIdentify, record)
+    const chatSessions = await this.ctx.storage.get<Record<string, SessionId>>('dsh-edge:studio-chat-sessions') ?? {}
+    const transcripts = await this.ctx.storage.get<Record<string, { studioSessionId: string; loaded?: boolean }>>('dsh-edge:studio-transcript-map') ?? {}
+    let created = 0
+    for (const chat of chats) {
+      const key = `${projectPublicId}:${chat.id}`
+      let sessionId = chatSessions[key]
+      if (sessionId === undefined) {
+        const record = chat.agentIdentifier === undefined ? undefined : recordsByAgent.get(chat.agentIdentifier)
+        const made = await this.sessions.createSession({
+          title: record?.title ?? chat.title, cwd: path, imported: true,
+        })
+        sessionId = made.id
+        chatSessions[key] = sessionId
+        created += 1
+        if (record !== undefined) transcripts[sessionId] = { studioSessionId: record.sessionId, loaded: false }
+      }
+      if (!entity.sessionIds.includes(sessionId)) await entity.attachSession(sessionId)
+    }
+    await this.ctx.storage.put('dsh-edge:studio-chat-sessions', chatSessions)
+    await this.ctx.storage.put('dsh-edge:studio-transcript-map', transcripts)
+    return { chats: chats.length, created }
+  }
+
   /** Native Studio-backed sessions whose message details have not been imported yet. */
   async listUnloadedStudioSessions(): Promise<string[]> {
     const transcripts = await this.ctx.storage.get<Record<string, { studioSessionId: string; loaded?: boolean }>>('dsh-edge:studio-transcript-map') ?? {}

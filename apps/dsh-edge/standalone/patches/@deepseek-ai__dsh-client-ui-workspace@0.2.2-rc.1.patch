@@ -10,10 +10,27 @@ diff --git a/lib/client.js b/lib/client.js
  					},
  					...getTriggerProps(row.blank ? void 0 : {
  						kind: "session",
-@@ -3660,7 +3660,216 @@
+@@ -3660,7 +3660,234 @@
  		* @param props - composed slot props (shell owner share + store + injected actions).
  		* @returns the region element tree.
  		*/
++		async function syncStudioChatPages(projects, chats) {
++			let imported = 0;
++			for (const project of projects) {
++				const count = Array.isArray(chats[project.publicId]) ? chats[project.publicId].length : 0;
++				const pages = Math.ceil(count / 200);
++				for (let page = 2; page <= pages; page += 1) {
++					try {
++						const response = await fetch("/api/studio/sync-page", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify({ projectPublicId: project.publicId, page }) });
++						if (!response.ok) throw new Error("HTTP " + response.status);
++						const result = await response.json().catch(() => ({}));
++						imported += Number(result.chats) || 0;
++						console.info("dsh-edge: Studio chat page synced", { project: project.title, page, chats: result.chats, created: result.created });
++					} catch (error) { console.warn("dsh-edge: Studio chat page sync failed", error instanceof Error ? error.message : String(error)); }
++				}
++			}
++			if (imported > 0) { console.info("dsh-edge: Studio chat pages complete", { chats: imported }); await hydrateStudioQueue(); }
++		}
 +		let studioHydrationStarted = false;
 +		async function hydrateStudioQueue() {
 +			if (studioHydrationStarted) return;
@@ -145,6 +162,7 @@ diff --git a/lib/client.js b/lib/client.js
 +				await studioCacheWrite("directory:" + orgId, { orgId, orgs, projects, chats, savedAt, stats: { projectCount, chatCount }, frames: { ids: ids.buffer, counts: counts.buffer } });
 +				window.__DSH_STUDIO_CACHE__ = { engine, orgId, orgs, projects, chats, savedAt, projectCount, chatCount };
 +				console.info("dsh-edge: Studio directory cached with rul-sqlite", { orgId, projectCount, chatCount });
++				void syncStudioChatPages(projects, chats);
 +			} catch (error) { console.warn("dsh-edge: Studio browser cache failed", error instanceof Error ? error.message : String(error)); }
 +		}
 +		function StudioOrgSwitcher({ wide }) {
@@ -227,7 +245,7 @@ diff --git a/lib/client.js b/lib/client.js
  			const home = useHostInfo((info) => info.home);
  			const shortcuts = useShortcuts((rows) => rows);
  			const searchShortcut = shortcuts.find((row) => row.id === "session.search");
-@@ -3941,6 +4150,9 @@
+@@ -3941,6 +4168,9 @@
  			return (0, react_jsx_runtime.jsxs)("div", {
  				className: clsx(WorkspaceBrowser_module_css_default.root, !wide && WorkspaceBrowser_module_css_default.rail),
  				children: [

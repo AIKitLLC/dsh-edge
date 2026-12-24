@@ -150,6 +150,17 @@ export default {
           return jsonResponse({ error: error instanceof Error ? error.message : 'Could not hydrate Studio session.' }, 502)
         }
       }
+      if (request.method === 'POST' && url.pathname === '/api/studio/sync-page') {
+        try {
+          const body = await readJsonObject(request, 4_096)
+          if (typeof body.projectPublicId !== 'string' || !Number.isSafeInteger(body.page)) {
+            return jsonResponse({ error: 'projectPublicId and page are required.' }, 400)
+          }
+          return jsonResponse(await instanceStub.syncStudioChatPage(body.projectPublicId, body.page as number))
+        } catch (error) {
+          return jsonResponse({ error: error instanceof Error ? error.message : 'Could not sync Studio chat page.' }, 502)
+        }
+      }
       if (request.method === 'POST' && url.pathname === '/api/studio/select-org') {
         try {
           const body = await readJsonObject(request, 4_096)
