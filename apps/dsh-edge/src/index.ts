@@ -125,6 +125,15 @@ export default {
           return jsonResponse({ error: error instanceof Error ? error.message : 'Could not load Studio chats.' }, 502)
         }
       }
+      if (request.method === 'GET' && url.pathname === '/api/studio/session-status') {
+        const sessionId = url.searchParams.get('sessionId')
+        if (sessionId === null || sessionId === '') return jsonResponse({ error: 'sessionId is required.' }, 400)
+        try {
+          return jsonResponse(await instanceStub.getStudioSessionStatus(sessionId))
+        } catch (error) {
+          return jsonResponse({ error: error instanceof Error ? error.message : 'Could not load Studio session status.' }, 502)
+        }
+      }
       if (request.method === 'POST' && url.pathname === '/api/studio/select-org') {
         try {
           const body = await readJsonObject(request, 4_096)

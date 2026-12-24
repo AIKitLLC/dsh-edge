@@ -615,6 +615,13 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     return { publicId, chats: studioChatsFromResult(result) }
   }
 
+  /** Whether a native session belongs to a Studio chat and has its transcript loaded. */
+  async getStudioSessionStatus(sessionId: string): Promise<{ studio: boolean; loaded: boolean }> {
+    const transcripts = await this.ctx.storage.get<Record<string, { studioSessionId: string; loaded?: boolean }>>('dsh-edge:studio-transcript-map') ?? {}
+    const link = transcripts[sessionId]
+    return link === undefined ? { studio: false, loaded: false } : { studio: true, loaded: link.loaded === true }
+  }
+
   private async requireStudioConnector(): Promise<void> {
     const server = (await this.sessions.getMcpServers()).find(entry => entry.serverName === 'aikit-studio')
     if (server === undefined) {

@@ -1,10 +1,57 @@
 diff --git a/lib/client.js b/lib/client.js
 --- a/lib/client.js
 +++ b/lib/client.js
-@@ -3660,6 +3660,133 @@
+@@ -2564,7 +2564,7 @@
+ 					"aria-description": row.archived ? t("toast.archivedNotOpenable") : void 0,
+ 					tabIndex: 0,
+ 					onClick: () => {
+-						onOpen(node.id);
++						openStudioSession(node.id, onOpen);
+ 					},
+ 					...getTriggerProps(row.blank ? void 0 : {
+ 						kind: "session",
+@@ -3660,6 +3660,172 @@
  		* @param props - composed slot props (shell owner share + store + injected actions).
  		* @returns the region element tree.
  		*/
++		let studioLoadingStyleAdded = false;
++		function showStudioLoadingOverlay() {
++			if (!studioLoadingStyleAdded) {
++				studioLoadingStyleAdded = true;
++				const style = document.createElement("style");
++				style.id = "dsh-studio-loading-style";
++				style.textContent = "@keyframes dshStudioSpin { to { transform: rotate(360deg); } }";
++				document.head.appendChild(style);
++			}
++			const overlay = document.createElement("div");
++			overlay.setAttribute("role", "status");
++			overlay.setAttribute("aria-live", "polite");
++			overlay.textContent = "Loading Studio chat…";
++			overlay.style.cssText = "position:fixed;top:14px;left:50%;transform:translateX(-50%);z-index:2147483000;display:flex;align-items:center;gap:8px;padding:8px 13px;border-radius:999px;background:#1e293b;color:#e2e8f0;font:13px/1.4 system-ui,sans-serif;box-shadow:0 6px 24px rgba(0,0,0,.28);pointer-events:none";
++			const spinner = document.createElement("span");
++			spinner.style.cssText = "width:12px;height:12px;border:2px solid #64748b;border-top-color:#93c5fd;border-radius:50%;animation:dshStudioSpin .8s linear infinite";
++			overlay.appendChild(spinner);
++			document.body.appendChild(overlay);
++			return overlay;
++		}
++		function openStudioSession(sessionId, open) {
++			open(sessionId);
++			const statusUrl = "/api/studio/session-status?sessionId=" + encodeURIComponent(sessionId);
++			const loadStatus = () => fetch(statusUrl, { credentials: "same-origin" }).then(response => response.ok ? response.json() : null).catch(() => null);
++			void (async () => {
++				const first = await loadStatus();
++				if (!first || !first.studio || first.loaded) return;
++				const overlay = showStudioLoadingOverlay();
++				const started = Date.now();
++				try {
++					while (Date.now() - started < 30000) {
++						await new Promise(resolve => window.setTimeout(resolve, 250));
++						const status = await loadStatus();
++						if (status && status.loaded === true) break;
++					}
++				} finally { overlay.remove(); }
++			})();
++		}
 +		const studioCacheDbName = "dsh-studio-directory";
 +		let studioRulEnginePromise;
 +		function studioCacheDb() {
@@ -128,6 +175,7 @@ diff --git a/lib/client.js b/lib/client.js
 +							...state.orgs.map((org) => (0, react_jsx_runtime.jsx)("option", { value: String(org.id), children: org.name }, String(org.id)))
 +						]
 +					}),
++					switching ? (0, react_jsx_runtime.jsx)("span", { role: "status", style: { fontSize: "11px", opacity: 0.7 }, children: "Loading Studio projects…" }) : null,
 +					state.error ? (0, react_jsx_runtime.jsxs)("div", { role: "alert", style: { fontSize: "11px", color: "#e07979", display: "flex", flexDirection: "column", gap: "3px" }, children: [(0, react_jsx_runtime.jsx)("span", { children: state.error }), (0, react_jsx_runtime.jsx)("a", { href: "/api/auth/mcp/start", style: { color: "#8eb4ff", textDecoration: "underline" }, children: "Reconnect AI Kit Studio" })] }) : null
 +				]
 +			});
@@ -135,7 +183,7 @@ diff --git a/lib/client.js b/lib/client.js
  		function WorkspaceBrowser({ wide, usePanelInfo, expandSidebar, useSessions, useSessionStatus, useRemoteAccess, useSessionAccess, useWorkspaceAccess, useWorkspaces, useStore, actions, startSession, open, requestSessionRename, notifyArchivedNotOpenable, renameWorkspace, useWorkspaceActionRequest, settleWorkspaceAction, deleteWorkspace, insertWorkspaceBefore, unarchiveSession, createWorkspace, searchSessions, searchResultLimit, useDirectoryFlow, useHostInfo, useShortcuts, useWorkspaceShortcuts, requestSearch, requestAddWorkspace, closeAddWorkspace, setDirectoryBusy, renderSlot, openSessionMenu, openWorkspaceMenu, useContextMenuTarget, useContextMenu, t }) {
  			const home = useHostInfo((info) => info.home);
  			const shortcuts = useShortcuts((rows) => rows);
-@@ -3941,6 +4068,9 @@
+@@ -3941,6 +4107,9 @@
  			return (0, react_jsx_runtime.jsxs)("div", {
  				className: clsx(WorkspaceBrowser_module_css_default.root, !wide && WorkspaceBrowser_module_css_default.rail),
  				children: [
