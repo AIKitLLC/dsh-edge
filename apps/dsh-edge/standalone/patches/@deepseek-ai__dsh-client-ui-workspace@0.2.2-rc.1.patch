@@ -10,7 +10,7 @@ diff --git a/lib/client.js b/lib/client.js
  					},
  					...getTriggerProps(row.blank ? void 0 : {
  						kind: "session",
-@@ -3660,7 +3660,241 @@
+@@ -3660,7 +3660,274 @@
  		* @param props - composed slot props (shell owner share + store + injected actions).
  		* @returns the region element tree.
  		*/
@@ -175,6 +175,7 @@ diff --git a/lib/client.js b/lib/client.js
 +		function StudioOrgSwitcher({ wide }) {
 +			const [state, setState] = react.useState({ phase: "loading", orgs: [], activeOrgId: null, error: "" });
 +			const [switching, setSwitching] = react.useState(false);
++			const [repositories, setRepositories] = react.useState([]);
 +			react.useEffect(() => {
 +				let cancelled = false;
 +				fetch("/api/studio/orgs", { credentials: "same-origin" }).then(async (response) => {
@@ -196,6 +197,28 @@ diff --git a/lib/client.js b/lib/client.js
 +			react.useEffect(() => {
 +				if (state.phase === "ready") void hydrateStudioQueue();
 +			}, [state.phase]);
++			react.useEffect(() => {
++				if (state.phase !== "ready" || state.activeOrgId === null) { setRepositories([]); return; }
++				let cancelled = false;
++				(async () => {
++					try {
++						const projectsResponse = await fetch("/api/studio/projects", { credentials: "same-origin" });
++						const projectsPayload = await projectsResponse.json().catch(() => ({}));
++						const projects = Array.isArray(projectsPayload.projects) ? projectsPayload.projects : [];
++						const groups = await Promise.all(projects.map(async (project) => {
++							try {
++								const repoResponse = await fetch("/api/studio/projects/" + encodeURIComponent(project.publicId) + "/repositories", { credentials: "same-origin" });
++								if (!repoResponse.ok) return [];
++								const repoPayload = await repoResponse.json().catch(() => ({}));
++								const list = repoPayload.data && Array.isArray(repoPayload.data.repositories) ? repoPayload.data.repositories : Array.isArray(repoPayload.repositories) ? repoPayload.repositories : [];
++								return list.map((repo) => ({ ...repo, projectTitle: project.title }));
++							} catch (error) { return []; }
++						}));
++						if (!cancelled) { const flat = groups.flat(); setRepositories(flat); window.__DSH_STUDIO_REPOS__ = flat; }
++					} catch (error) { /* optional sidebar context */ }
++				})();
++				return () => { cancelled = true; };
++			}, [state.phase, state.activeOrgId]);
 +			if (!wide) return null;
 +			const onChange = async (event) => {
 +				const organizationId = Number(event.target.value);
@@ -230,6 +253,16 @@ diff --git a/lib/client.js b/lib/client.js
 +						]
 +					}),
 +					switching ? (0, react_jsx_runtime.jsx)("span", { role: "status", style: { fontSize: "11px", opacity: 0.7 }, children: "Loading Studio projects…" }) : null,
++					repositories.length > 0 ? (0, react_jsx_runtime.jsxs)("details", {
++						style: { fontSize: "11px", opacity: 0.9 },
++						children: [
++							(0, react_jsx_runtime.jsx)("summary", { style: { cursor: "pointer" }, children: "GitHub repositories (" + repositories.length + ")" }),
++							(0, react_jsx_runtime.jsx)("div", { style: { display: "flex", flexDirection: "column", gap: "3px", marginTop: "3px" }, children: repositories.map((repo) => (0, react_jsx_runtime.jsxs)("div", { children: [
++								(0, react_jsx_runtime.jsx)("span", { style: { opacity: 0.7 }, children: repo.projectTitle + ": " }),
++								(0, react_jsx_runtime.jsx)("a", { href: "https://github.com/" + encodeURIComponent(repo.owner) + "/" + encodeURIComponent(repo.name), target: "_blank", rel: "noreferrer", style: { color: "#8eb4ff" }, children: repo.fullName })
++							] }, String(repo.id) + ":" + repo.fullName)) })
++						]
++					}) : null,
 +					state.error ? (0, react_jsx_runtime.jsxs)("div", { role: "alert", style: { fontSize: "11px", color: "#e07979", display: "flex", flexDirection: "column", gap: "3px" }, children: [(0, react_jsx_runtime.jsx)("span", { children: state.error }), (0, react_jsx_runtime.jsx)("a", { href: "/api/auth/mcp/start", style: { color: "#8eb4ff", textDecoration: "underline" }, children: "Reconnect AI Kit Studio" })] }) : null
 +				]
 +			});
@@ -252,7 +285,7 @@ diff --git a/lib/client.js b/lib/client.js
  			const home = useHostInfo((info) => info.home);
  			const shortcuts = useShortcuts((rows) => rows);
  			const searchShortcut = shortcuts.find((row) => row.id === "session.search");
-@@ -3941,6 +4175,9 @@
+@@ -3941,6 +4208,9 @@
  			return (0, react_jsx_runtime.jsxs)("div", {
  				className: clsx(WorkspaceBrowser_module_css_default.root, !wide && WorkspaceBrowser_module_css_default.rail),
  				children: [
