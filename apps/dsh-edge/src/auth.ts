@@ -318,7 +318,7 @@ function loginPage(error?: string): string {
     <header>
       <p class="eyebrow"><span class="mark" aria-hidden="true">D</span> AI Kit Studio <span class="divider" aria-hidden="true">/</span> DSH Cloud</p>
       <h1>Welcome back.</h1>
-      <p class="lede">Sign in once to open the full DeepSeek Harness Web editor on Cloudflare. This browser stays signed in for 30 days.</p>
+      <p class="lede">Sign in once to open the full AI Kit Studio Web editor on Cloudflare. This browser stays signed in for 30 days.</p>
     </header>
     ${error === undefined ? '' : `<p class="error" role="alert">${error}</p>`}
     <a class="button" href="/api/auth/mcp/start">Continue with AI Kit Studio</a>

@@ -40,6 +40,23 @@ export const WEB_SHELL_HEAD_SCRIPT = `(() => {
     style.textContent = "[role='treeitem'][class*='sessionRow']{content-visibility:auto;contain-intrinsic-size:auto 34px}[data-chat-turn]:not([hidden]),[data-testid*='turn'],[class*='turnContainer'],[class*='messageItem']{content-visibility:auto;contain-intrinsic-size:auto 120px}[data-step-process]:not([hidden]){content-visibility:auto;contain-intrinsic-size:auto 48px}"
     document.head.appendChild(style)
   }
+  if (typeof document !== 'undefined') {
+    try {
+      const titleDescriptor = Object.getOwnPropertyDescriptor(Document.prototype, 'title')
+      if (titleDescriptor && titleDescriptor.get && titleDescriptor.set) {
+        Object.defineProperty(document, 'title', {
+          configurable: true,
+          get() { return titleDescriptor.get.call(document) },
+          set(value) {
+            titleDescriptor.set.call(document, String(value).replaceAll('DeepSeek Harness', 'AI Kit Studio'))
+          },
+        })
+        document.addEventListener('DOMContentLoaded', () => {
+          document.title = titleDescriptor.get.call(document)
+        })
+      }
+    } catch (error) {}
+  }
   const originalFetch = window.fetch.bind(window)
   let redirecting = false
   window.fetch = async (...args) => {
