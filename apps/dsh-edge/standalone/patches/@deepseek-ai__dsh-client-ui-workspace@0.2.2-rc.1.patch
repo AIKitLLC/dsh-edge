@@ -10,7 +10,7 @@ diff --git a/lib/client.js b/lib/client.js
  					},
  					...getTriggerProps(row.blank ? void 0 : {
  						kind: "session",
-@@ -3660,7 +3660,552 @@
+@@ -3660,7 +3660,567 @@
  		* @param props - composed slot props (shell owner share + store + injected actions).
  		* @returns the region element tree.
  		*/
@@ -184,12 +184,27 @@ diff --git a/lib/client.js b/lib/client.js
 +					setState({ loading: false, error: "", items: Array.isArray(payload.data) ? payload.data : [] });
 +				} catch (error) { setState({ loading: false, error: error instanceof Error ? error.message : "Could not load Studio automations.", items: [] }); }
 +			};
++			const create = async () => {
++				const title = window.prompt("Automation title", "DSH Cloud automation");
++				if (title === null || title.trim() === "") return;
++				const prompt = window.prompt("Automation prompt", "");
++				if (prompt === null || prompt.trim() === "") return;
++				const executeAt = window.prompt("Run at (ISO datetime)", "2099-01-01T00:00:00Z");
++				if (executeAt === null || executeAt.trim() === "") return;
++				try {
++					const response = await fetch("/api/studio/schedules/create", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify({ title: title.trim(), prompt: prompt.trim(), executeAt: executeAt.trim() }) });
++					const payload = await response.json().catch(() => ({}));
++					if (!response.ok) throw new Error(payload.error || "Could not create automation.");
++					await load();
++				} catch (error) { window.alert(error instanceof Error ? error.message : "Could not create automation."); }
++			};
 +			react.useEffect(() => { void load(); }, []);
 +			return (0, react_jsx_runtime.jsx)("div", { role: "dialog", "aria-label": "Studio automations", style: { position: "fixed", inset: 0, zIndex: 2147483000, background: "rgba(0,0,0,0.55)", display: "flex", alignItems: "center", justifyContent: "center" }, onClick: onClose, children: (0, react_jsx_runtime.jsxs)("div", { onClick: (event) => event.stopPropagation(), style: { width: "min(760px, 90vw)", maxHeight: "80vh", overflow: "auto", background: "#0f172a", color: "#e2e8f0", border: "1px solid #334155", borderRadius: "10px", padding: "14px", font: "12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace" }, children: [
 +				(0, react_jsx_runtime.jsxs)("div", { style: { display: "flex", alignItems: "center", gap: "8px", marginBottom: "10px" }, children: [
 +					(0, react_jsx_runtime.jsx)("strong", { children: "Studio automations" }),
 +					(0, react_jsx_runtime.jsx)("span", { style: { opacity: 0.65 }, children: "AI Kit Studio Schedules" }),
 +					(0, react_jsx_runtime.jsx)("span", { style: { flex: 1 } }),
++					(0, react_jsx_runtime.jsx)("button", { type: "button", onClick: () => void create(), children: "Create one-time automation" }),
 +					(0, react_jsx_runtime.jsx)("button", { type: "button", onClick: onClose, children: "Close" })
 +				] }),
 +				state.error ? (0, react_jsx_runtime.jsx)("div", { role: "alert", style: { color: "#fca5a5", marginBottom: "8px" }, children: state.error }) : null,
@@ -563,7 +578,7 @@ diff --git a/lib/client.js b/lib/client.js
  			const home = useHostInfo((info) => info.home);
  			const shortcuts = useShortcuts((rows) => rows);
  			const searchShortcut = shortcuts.find((row) => row.id === "session.search");
-@@ -3941,6 +4486,10 @@
+@@ -3941,6 +4501,10 @@
  			return (0, react_jsx_runtime.jsxs)("div", {
  				className: clsx(WorkspaceBrowser_module_css_default.root, !wide && WorkspaceBrowser_module_css_default.rail),
  				children: [
