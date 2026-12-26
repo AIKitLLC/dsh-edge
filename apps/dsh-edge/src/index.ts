@@ -134,6 +134,27 @@ export default {
           return jsonResponse({ error: error instanceof Error ? error.message : 'Could not load Studio project repositories.' }, 502)
         }
       }
+      if (request.method === 'GET' && (url.pathname === '/api/studio/github/tree' || url.pathname === '/api/studio/github/file')) {
+        const projectId = url.searchParams.get('projectId')
+        const owner = url.searchParams.get('owner')
+        const repo = url.searchParams.get('repo')
+        const path = url.searchParams.get('path') ?? ''
+        const ref = url.searchParams.get('ref') ?? undefined
+        if (projectId === null || projectId === '' || owner === null || owner === '' || repo === null || repo === '') {
+          return jsonResponse({ error: 'projectId, owner and repo are required.' }, 400)
+        }
+        if (url.pathname === '/api/studio/github/file' && path === '') {
+          return jsonResponse({ error: 'path is required for a repository file.' }, 400)
+        }
+        try {
+          const pending = (url.pathname === '/api/studio/github/tree'
+            ? instanceStub.listStudioGitHubRepositoryTree(projectId, owner, repo, path, ref)
+            : instanceStub.readStudioGitHubRepositoryFile(projectId, owner, repo, path, ref)) as Promise<Record<string, unknown>>
+          return jsonResponse(await pending)
+        } catch (error) {
+          return jsonResponse({ error: error instanceof Error ? error.message : 'Could not read linked GitHub repository.' }, 502)
+        }
+      }
       if (request.method === 'GET' && url.pathname === '/api/studio/session-status') {
         const sessionId = url.searchParams.get('sessionId')
         if (sessionId === null || sessionId === '') return jsonResponse({ error: 'sessionId is required.' }, 400)

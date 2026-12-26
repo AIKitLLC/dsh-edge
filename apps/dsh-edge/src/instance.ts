@@ -676,6 +676,34 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : { value }
   }
 
+  /** List one folder of a GitHub repo linked to a Studio project (editor repository context). */
+  async listStudioGitHubRepositoryTree(projectPublicId: string, owner: string, repo: string, path: string, ref?: string): Promise<Record<string, unknown>> {
+    await this.requireStudioConnector()
+    if (!/^[A-Za-z0-9_-]{1,80}$/u.test(projectPublicId)) throw new Error('Invalid Studio project id.')
+    if (!/^[A-Za-z0-9_.-]{1,100}$/u.test(owner) || !/^[A-Za-z0-9_.-]{1,100}$/u.test(repo)) throw new Error('Invalid GitHub repository.')
+    const query: Record<string, unknown> = { projectId: projectPublicId }
+    if (path !== '') query.path = path
+    if (ref !== undefined && ref !== '') query.ref = ref
+    const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
+      tool: 'get_integrations_github_repos_owner_repo_tree', arguments: { owner, repo, query },
+    })
+    return studioResultJson(result) as Record<string, unknown>
+  }
+
+  /** Read one file of a GitHub repo linked to a Studio project (editor repository context). */
+  async readStudioGitHubRepositoryFile(projectPublicId: string, owner: string, repo: string, path: string, ref?: string): Promise<Record<string, unknown>> {
+    await this.requireStudioConnector()
+    if (!/^[A-Za-z0-9_-]{1,80}$/u.test(projectPublicId)) throw new Error('Invalid Studio project id.')
+    if (!/^[A-Za-z0-9_.-]{1,100}$/u.test(owner) || !/^[A-Za-z0-9_.-]{1,100}$/u.test(repo)) throw new Error('Invalid GitHub repository.')
+    if (path === '' || path.length > 500) throw new Error('Invalid repository file path.')
+    const query: Record<string, unknown> = { projectId: projectPublicId, path }
+    if (ref !== undefined && ref !== '') query.ref = ref
+    const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
+      tool: 'get_integrations_github_repos_owner_repo_file', arguments: { owner, repo, query },
+    })
+    return studioResultJson(result) as Record<string, unknown>
+  }
+
   /** Whether a native session belongs to a Studio chat and has its transcript loaded. */
   async getStudioSessionStatus(sessionId: string): Promise<{ studio: boolean; loaded: boolean }> {
     const transcripts = await this.ctx.storage.get<Record<string, { studioSessionId: string; loaded?: boolean }>>('dsh-edge:studio-transcript-map') ?? {}
