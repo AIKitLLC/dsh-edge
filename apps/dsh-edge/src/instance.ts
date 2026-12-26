@@ -39,7 +39,7 @@ import { normalizeSessionTitle } from '@deepseek-ai/dsh-session-title'
 import { DurableObject } from 'cloudflare:workers'
 import { OWNER_SESSION_EXPIRY_HEADER } from './auth.ts'
 import type { StudioMcpConnectionInput } from './mcp-login.ts'
-import { studioChatMessagesFromResult, studioChatsFromResult, studioChatSessionRecordsFromResult, studioOrganizationsFromResult, studioProjectsFromResult, studioProjectWorkspacePath, studioSessionIdFromAgentResult, type StudioChatMessage, type StudioChatSessionRecord, type StudioChatSummary, type StudioOrganizationSummary, type StudioProjectSummary } from './studio-directory.ts'
+import { studioChatMessagesFromResult, studioChatsFromResult, studioChatSessionRecordsFromResult, studioOrganizationsFromResult, studioProjectsFromResult, studioProjectWorkspacePath, studioResultJson, studioSessionIdFromAgentResult, type StudioChatMessage, type StudioChatSessionRecord, type StudioChatSummary, type StudioOrganizationSummary, type StudioProjectSummary } from './studio-directory.ts'
 import { CONTAINER_MAX_CONCURRENT_COMMANDS, ContainerActivity } from './container-activity.ts'
 import { resolveEdgeRuntimeBackends } from './runtime-backends.ts'
 import { LIGHT_SHELL_COMMANDS, routeBashCommand } from './bash-routing.ts'
@@ -663,6 +663,17 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
       if (pageChats.length < 200) break
     }
     return { publicId, chats: [...new Map(chats.map(chat => [chat.id, chat])).values()] }
+  }
+
+  /** GitHub repositories linked to a Studio project (read-only Studio integration descriptor). */
+  async listStudioProjectRepositories(publicId: string): Promise<Record<string, unknown>> {
+    await this.requireStudioConnector()
+    if (!/^[A-Za-z0-9_-]{1,80}$/u.test(publicId)) throw new Error('Invalid Studio project id.')
+    const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
+      tool: 'get_projects_publicid_repositories', arguments: { publicId },
+    })
+    const value = studioResultJson(result)
+    return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : { value }
   }
 
   /** Whether a native session belongs to a Studio chat and has its transcript loaded. */

@@ -125,6 +125,15 @@ export default {
           return jsonResponse({ error: error instanceof Error ? error.message : 'Could not load Studio chats.' }, 502)
         }
       }
+      const studioReposRoute = /^\/api\/studio\/projects\/([A-Za-z0-9_-]{1,80})\/repositories$/u.exec(url.pathname)
+      if (request.method === 'GET' && studioReposRoute !== null) {
+        try {
+          const repositories = instanceStub.listStudioProjectRepositories(studioReposRoute[1]!) as Promise<Record<string, unknown>>
+          return jsonResponse(await repositories)
+        } catch (error) {
+          return jsonResponse({ error: error instanceof Error ? error.message : 'Could not load Studio project repositories.' }, 502)
+        }
+      }
       if (request.method === 'GET' && url.pathname === '/api/studio/session-status') {
         const sessionId = url.searchParams.get('sessionId')
         if (sessionId === null || sessionId === '') return jsonResponse({ error: 'sessionId is required.' }, 400)
