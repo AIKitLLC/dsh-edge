@@ -1,0 +1,327 @@
+diff --git a/lib/client.js b/lib/client.js
+--- a/lib/client.js
++++ b/lib/client.js
+@@ -2564,7 +2564,7 @@
+ 					"aria-description": row.archived ? t("toast.archivedNotOpenable") : void 0,
+ 					tabIndex: 0,
+ 					onClick: () => {
+-						onOpen(node.id);
++						openStudioSession(node.id, onOpen);
+ 					},
+ 					...getTriggerProps(row.blank ? void 0 : {
+ 						kind: "session",
+@@ -3660,7 +3660,304 @@
+ 		* @param props - composed slot props (shell owner share + store + injected actions).
+ 		* @returns the region element tree.
+ 		*/
++		async function syncStudioChatPages(projects, chats) {
++			let imported = 0;
++			for (const project of projects) {
++				const count = Array.isArray(chats[project.publicId]) ? chats[project.publicId].length : 0;
++				const pages = Math.ceil(count / 200);
++				for (let page = 1; page <= pages; page += 1) {
++					let pending = 1;
++					let attempts = 0;
++					while (pending > 0 && attempts < 100) {
++						attempts += 1;
++						try {
++							const response = await fetch("/api/studio/sync-page", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify({ projectPublicId: project.publicId, page }) });
++							if (!response.ok) throw new Error("HTTP " + response.status);
++							const result = await response.json().catch(() => ({}));
++							if (attempts === 1) imported += Number(result.chats) || 0;
++							pending = Number(result.pending) || 0;
++							console.info("dsh-edge: Studio chat page synced", { project: project.title, page, chats: result.chats, created: result.created, resolved: result.resolved, pending });
++							if (pending > 0 && !(Number(result.resolved) > 0)) { console.warn("dsh-edge: Studio chat page has unresolved transcript ids", { project: project.title, page, pending }); break; }
++						} catch (error) { console.warn("dsh-edge: Studio chat page sync failed", error instanceof Error ? error.message : String(error)); break; }
++					}
++				}
++			}
++			if (imported > 0) { console.info("dsh-edge: Studio chat pages complete", { chats: imported }); await hydrateStudioQueue(); }
++		}
++		let studioHydrationStarted = false;
++		async function hydrateStudioQueue() {
++			if (studioHydrationStarted) return;
++			studioHydrationStarted = true;
++			try {
++				const listResponse = await fetch("/api/studio/unloaded-sessions", { credentials: "same-origin" });
++				if (!listResponse.ok) return;
++				const listPayload = await listResponse.json().catch(() => ({}));
++				const ids = Array.isArray(listPayload.sessionIds) ? listPayload.sessionIds : [];
++				if (ids.length === 0) return;
++				console.info("dsh-edge: hydrating Studio chat messages", { count: ids.length });
++				let next = 0;
++				const worker = async () => {
++					while (next < ids.length) {
++						const sessionId = ids[next++];
++						try { await fetch("/api/studio/hydrate-session", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId }) }); } catch (error) { /* retry on next page load */ }
++					}
++				};
++				await Promise.all([worker(), worker(), worker()]);
++				console.info("dsh-edge: Studio chat message hydration pass finished", { count: ids.length });
++			} catch (error) { console.warn("dsh-edge: Studio chat hydration queue failed", error instanceof Error ? error.message : String(error)); }
++			finally { studioHydrationStarted = false; }
++		}
++		let studioLoadingStyleAdded = false;
++		function showStudioLoadingOverlay() {
++			if (!studioLoadingStyleAdded) {
++				studioLoadingStyleAdded = true;
++				const style = document.createElement("style");
++				style.id = "dsh-studio-loading-style";
++				style.textContent = "@keyframes dshStudioSpin { to { transform: rotate(360deg); } }";
++				document.head.appendChild(style);
++			}
++			const overlay = document.createElement("div");
++			overlay.setAttribute("role", "status");
++			overlay.setAttribute("aria-live", "polite");
++			overlay.textContent = "Loading Studio chat…";
++			overlay.style.cssText = "position:fixed;top:14px;left:50%;transform:translateX(-50%);z-index:2147483000;display:flex;align-items:center;gap:8px;padding:8px 13px;border-radius:999px;background:#1e293b;color:#e2e8f0;font:13px/1.4 system-ui,sans-serif;box-shadow:0 6px 24px rgba(0,0,0,.28);pointer-events:none";
++			const spinner = document.createElement("span");
++			spinner.style.cssText = "width:12px;height:12px;border:2px solid #64748b;border-top-color:#93c5fd;border-radius:50%;animation:dshStudioSpin .8s linear infinite";
++			overlay.appendChild(spinner);
++			document.body.appendChild(overlay);
++			return overlay;
++		}
++		function openStudioSession(sessionId, open) {
++			const link = new URL(window.location.href);
++			link.searchParams.set("session", sessionId);
++			window.history.replaceState(null, "", link);
++			window.dispatchEvent(new Event("dsh-studio-session-change"));
++			open(sessionId);
++			const statusUrl = "/api/studio/session-status?sessionId=" + encodeURIComponent(sessionId);
++			const loadStatus = () => fetch(statusUrl, { credentials: "same-origin" }).then(response => response.ok ? response.json() : null).catch(() => null);
++			void (async () => {
++				const first = await loadStatus();
++				if (!first || !first.studio || first.loaded) return;
++				const overlay = showStudioLoadingOverlay();
++				const started = Date.now();
++				try {
++					while (Date.now() - started < 30000) {
++						await new Promise(resolve => window.setTimeout(resolve, 250));
++						const status = await loadStatus();
++						if (status && status.loaded === true) break;
++					}
++				} finally { overlay.remove(); }
++			})();
++		}
++		const studioCacheDbName = "dsh-studio-directory";
++		let studioRulEnginePromise;
++		function studioCacheDb() {
++			return new Promise((resolve, reject) => {
++				const request = indexedDB.open(studioCacheDbName, 1);
++				request.onupgradeneeded = () => { if (!request.result.objectStoreNames.contains("records")) request.result.createObjectStore("records"); };
++				request.onsuccess = () => resolve(request.result);
++				request.onerror = () => reject(request.error);
++			});
++		}
++		async function studioCacheRead(key) {
++			const db = await studioCacheDb();
++			try {
++				return await new Promise((resolve, reject) => {
++					const tx = db.transaction("records", "readonly");
++					const request = tx.objectStore("records").get(key);
++					tx.oncomplete = () => resolve(request.result);
++					tx.onerror = () => reject(tx.error);
++					tx.onabort = () => reject(tx.error || new Error("cache read aborted"));
++				});
++			} finally { db.close(); }
++		}
++		async function studioCacheWrite(key, value) {
++			const db = await studioCacheDb();
++			try {
++				await new Promise((resolve, reject) => {
++					const tx = db.transaction("records", "readwrite");
++					tx.objectStore("records").put(value, key);
++					tx.oncomplete = () => resolve();
++					tx.onerror = () => reject(tx.error);
++					tx.onabort = () => reject(tx.error || new Error("cache write aborted"));
++				});
++			} finally { db.close(); }
++		}
++		async function studioRulEngine() {
++			if (!studioRulEnginePromise) studioRulEnginePromise = import("/rul-sqlite/rul_sqlite_wasm.js").then(async (mod) => { await mod.default(); return mod; });
++			return await studioRulEnginePromise;
++		}
++		async function studioCacheRefresh(orgId, orgs) {
++			try {
++				const projectsResponse = await fetch("/api/studio/projects", { credentials: "same-origin" });
++				if (!projectsResponse.ok) return;
++				const projectsPayload = await projectsResponse.json().catch(() => ({}));
++				const projects = Array.isArray(projectsPayload.projects) ? projectsPayload.projects : [];
++				const chats = {};
++				for (const project of projects) {
++					const chatsResponse = await fetch("/api/studio/projects/" + encodeURIComponent(project.publicId) + "/chats", { credentials: "same-origin" });
++					if (!chatsResponse.ok) continue;
++					const chatsPayload = await chatsResponse.json().catch(() => ({}));
++					chats[project.publicId] = Array.isArray(chatsPayload.chats) ? chatsPayload.chats : [];
++				}
++				const mod = await studioRulEngine();
++				const engine = new mod.Engine();
++				engine.create_table("studio_projects");
++				const ids = new Float64Array(projects.length);
++				const counts = new Float64Array(projects.length);
++				projects.forEach((project, index) => { ids[index] = index + 1; counts[index] = (chats[project.publicId] || []).length; });
++				engine.add_column("studio_projects", ids);
++				engine.add_column("studio_projects", counts);
++				engine.build_pk_index("studio_projects", 0);
++				const projectCount = engine.count("studio_projects");
++				const chatCount = engine.sum("studio_projects", 1);
++				const savedAt = Date.now();
++				await studioCacheWrite("orgs", { orgs, activeOrgId: orgId, savedAt });
++				await studioCacheWrite("directory:" + orgId, { orgId, orgs, projects, chats, savedAt, stats: { projectCount, chatCount }, frames: { ids: ids.buffer, counts: counts.buffer } });
++				window.__DSH_STUDIO_CACHE__ = { engine, orgId, orgs, projects, chats, savedAt, projectCount, chatCount };
++				console.info("dsh-edge: Studio directory cached with rul-sqlite", { orgId, projectCount, chatCount });
++				void syncStudioChatPages(projects, chats);
++			} catch (error) { console.warn("dsh-edge: Studio browser cache failed", error instanceof Error ? error.message : String(error)); }
++		}
++		function StudioOrgSwitcher({ wide }) {
++			const [state, setState] = react.useState({ phase: "loading", orgs: [], activeOrgId: null, error: "" });
++			const [switching, setSwitching] = react.useState(false);
++			const [agents, setAgents] = react.useState([]);
++			const [selectedAgentKey, setSelectedAgentKey] = react.useState("");
++			react.useEffect(() => {
++				let cancelled = false;
++				fetch("/api/studio/orgs", { credentials: "same-origin" }).then(async (response) => {
++					const payload = await response.json().catch(() => ({}));
++					if (cancelled) return;
++					if (!response.ok || !Array.isArray(payload.orgs)) {
++						setState({ phase: "error", orgs: [], activeOrgId: null, error: payload.error || "Could not load Studio organizations." });
++						return;
++					}
++					setState({ phase: "ready", orgs: payload.orgs, activeOrgId: typeof payload.activeOrgId === "number" ? payload.activeOrgId : null, error: "" });
++				}).catch(() => {
++					if (!cancelled) setState({ phase: "error", orgs: [], activeOrgId: null, error: "Could not load Studio organizations." });
++				});
++				return () => { cancelled = true; };
++			}, []);
++			react.useEffect(() => {
++				if (state.phase !== "ready" || state.activeOrgId === null) return;
++				const timer = window.setTimeout(() => { void studioCacheRefresh(state.activeOrgId, state.orgs); }, 1500);
++				return () => window.clearTimeout(timer);
++			}, [state.phase, state.activeOrgId]);
++			react.useEffect(() => {
++				if (state.phase === "ready") void hydrateStudioQueue();
++			}, [state.phase]);
++			react.useEffect(() => {
++				window.__DSH_STUDIO_NEW_CHAT_AGENT__ = null; setSelectedAgentKey("");
++				if (state.phase !== "ready" || state.activeOrgId === null) { setAgents([]); return; }
++				let cancelled = false;
++				(async () => {
++					try {
++						const projectsResponse = await fetch("/api/studio/projects", { credentials: "same-origin" });
++						const projectsPayload = await projectsResponse.json().catch(() => ({}));
++						const projects = Array.isArray(projectsPayload.projects) ? projectsPayload.projects : [];
++						const groups = await Promise.all(projects.map(async (project) => {
++							try {
++								const response = await fetch("/api/studio/projects/" + encodeURIComponent(project.publicId) + "/agents", { credentials: "same-origin" });
++								if (!response.ok) return [];
++								const payload = await response.json().catch(() => ({}));
++								const list = Array.isArray(payload.data) ? payload.data : Array.isArray(payload.agents) ? payload.agents : [];
++								return list.map((entry) => {
++									const agent = entry.agent && typeof entry.agent === "object" ? entry.agent : entry;
++									const agentId = typeof entry.agentId === "string" ? entry.agentId : agent.agentId;
++									const agentName = typeof agent.agentName === "string" ? agent.agentName : String(agentId || "Agent");
++									return { key: project.publicId + ":" + String(agentId), agentId, agentName, projectId: project.publicId, projectTitle: project.title, isActive: agent.isActive !== false };
++								}).filter((agent) => typeof agent.agentId === "string" && agent.agentId !== "");
++							} catch (error) { return []; }
++						}));
++						if (!cancelled) setAgents(groups.flat());
++					} catch (error) { if (!cancelled) setAgents([]); }
++				})();
++				return () => { cancelled = true; };
++			}, [state.phase, state.activeOrgId]);
++			if (!wide) return null;
++			const onChange = async (event) => {
++				const organizationId = Number(event.target.value);
++				if (!Number.isSafeInteger(organizationId) || organizationId <= 0 || organizationId === state.activeOrgId) return;
++				setSwitching(true);
++				try {
++					const response = await fetch("/api/studio/select-org", {
++						method: "POST", credentials: "same-origin",
++						headers: { "content-type": "application/json" },
++						body: JSON.stringify({ organizationId })
++					});
++					const payload = await response.json().catch(() => ({}));
++					if (!response.ok || payload.ok !== true) throw new Error(payload.error || "Could not load Studio projects.");
++					window.location.reload();
++				} catch (error) {
++					setSwitching(false);
++					setState((previous) => ({ ...previous, error: error instanceof Error ? error.message : "Could not load Studio projects." }));
++				}
++			};
++			return (0, react_jsx_runtime.jsxs)("div", {
++				style: { margin: "4px 8px 8px", display: "flex", flexDirection: "column", gap: "4px" },
++				children: [
++					(0, react_jsx_runtime.jsx)("label", { htmlFor: "aikit-studio-org", style: { fontSize: "11px", opacity: 0.72 }, children: "Studio organization" }),
++					(0, react_jsx_runtime.jsx)("select", {
++						id: "aikit-studio-org", "aria-label": "Studio organization",
++						disabled: switching || state.phase !== "ready",
++						value: state.activeOrgId === null ? "" : String(state.activeOrgId),
++						onChange, style: { width: "100%", fontSize: "12px", padding: "4px 6px" },
++						children: [
++							(0, react_jsx_runtime.jsx)("option", { value: "", children: state.phase === "loading" ? "Loading organizations…" : "Choose organization…" }),
++							...state.orgs.map((org) => (0, react_jsx_runtime.jsx)("option", { value: String(org.id), children: org.name }, String(org.id)))
++						]
++					}),
++					(0, react_jsx_runtime.jsx)("label", { htmlFor: "aikit-studio-agent", style: { fontSize: "11px", opacity: 0.72 }, children: "Studio agent for new chat" }),
++					(0, react_jsx_runtime.jsx)("select", {
++						id: "aikit-studio-agent", "aria-label": "Studio agent for new chat",
++						disabled: switching || state.phase !== "ready",
++						value: selectedAgentKey,
++						onChange: (event) => {
++							const key = event.target.value; setSelectedAgentKey(key);
++							const picked = agents.find((agent) => agent.key === key);
++							window.__DSH_STUDIO_NEW_CHAT_AGENT__ = picked ? { projectId: picked.projectId, agentId: picked.agentId, agentName: picked.agentName } : null;
++						}, style: { width: "100%", fontSize: "12px", padding: "4px 6px" },
++						children: [
++							(0, react_jsx_runtime.jsx)("option", { value: "", children: agents.length === 0 ? "No Studio agents in this org" : "No agent selected (native New Session)" }),
++							...agents.map((agent) => (0, react_jsx_runtime.jsx)("option", { value: agent.key, children: (agent.isActive ? "" : "(inactive) ") + agent.agentName + " — " + agent.projectTitle }, agent.key))
++						]
++					}),
++					switching ? (0, react_jsx_runtime.jsx)("span", { role: "status", style: { fontSize: "11px", opacity: 0.7 }, children: "Loading Studio projects…" }) : null,
++					state.error ? (0, react_jsx_runtime.jsxs)("div", { role: "alert", style: { fontSize: "11px", color: "#e07979", display: "flex", flexDirection: "column", gap: "3px" }, children: [(0, react_jsx_runtime.jsx)("span", { children: state.error }), (0, react_jsx_runtime.jsx)("a", { href: "/api/auth/mcp/start", style: { color: "#8eb4ff", textDecoration: "underline" }, children: "Reconnect AI Kit Studio" })] }) : null
++				]
++			});
++		}
+ 		function WorkspaceBrowser({ wide, usePanelInfo, expandSidebar, useSessions, useSessionStatus, useRemoteAccess, useSessionAccess, useWorkspaceAccess, useWorkspaces, useStore, actions, startSession, open, requestSessionRename, notifyArchivedNotOpenable, renameWorkspace, useWorkspaceActionRequest, settleWorkspaceAction, deleteWorkspace, insertWorkspaceBefore, unarchiveSession, createWorkspace, searchSessions, searchResultLimit, useDirectoryFlow, useHostInfo, useShortcuts, useWorkspaceShortcuts, requestSearch, requestAddWorkspace, closeAddWorkspace, setDirectoryBusy, renderSlot, openSessionMenu, openWorkspaceMenu, useContextMenuTarget, useContextMenu, t }) {
++			const originalStartSession = startSession;
++			startSession = (...args) => {
++				const selected = typeof window !== "undefined" ? window.__DSH_STUDIO_NEW_CHAT_AGENT__ : null;
++				if (!selected || !selected.agentId || !selected.projectId) return originalStartSession(...args);
++				if (window.__DSH_STUDIO_NEW_CHAT_BUSY__) return;
++				window.__DSH_STUDIO_NEW_CHAT_BUSY__ = true;
++				(async () => {
++					try {
++						const response = await fetch("/api/studio/new-chat", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify({ projectId: selected.projectId, title: "Chat with " + selected.agentName, personal: false, agentId: selected.agentId }) });
++						const payload = await response.json().catch(() => ({}));
++						if (!response.ok || typeof payload.sessionId !== "string") throw new Error(payload.error || "Could not create Studio chat.");
++						window.location.href = "/?session=" + encodeURIComponent(payload.sessionId);
++					} catch (error) { window.alert(error instanceof Error ? error.message : "Could not create Studio chat."); window.__DSH_STUDIO_NEW_CHAT_BUSY__ = false; }
++				})();
++			};
++			const deepLinkedSession = typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("session") : null;
++			react.useEffect(() => {
++				if (deepLinkedSession === null || deepLinkedSession === "") return;
++				let attempts = 0;
++				const timer = window.setInterval(() => {
++					attempts += 1;
++					const row = document.querySelector(`[data-row-key="session:${CSS.escape(deepLinkedSession)}"]`);
++					if (row !== null || attempts > 40) {
++						window.clearInterval(timer);
++						open(deepLinkedSession);
++					}
++				}, 150);
++				return () => window.clearInterval(timer);
++			}, []);
+ 			const home = useHostInfo((info) => info.home);
+ 			const shortcuts = useShortcuts((rows) => rows);
+ 			const searchShortcut = shortcuts.find((row) => row.id === "session.search");
+@@ -3941,6 +4238,9 @@
+ 			return (0, react_jsx_runtime.jsxs)("div", {
+ 				className: clsx(WorkspaceBrowser_module_css_default.root, !wide && WorkspaceBrowser_module_css_default.rail),
+ 				children: [
++					(0, react_jsx_runtime.jsx)(StudioOrgSwitcher, {
++						wide
++					}),
+ 					(0, react_jsx_runtime.jsxs)("div", {
+ 						className: clsx(WorkspaceBrowser_module_css_default.sectionHeader, wide && searchSpacingMotionEnabled && WorkspaceBrowser_module_css_default.searchSpacingMotion),
+ 						children: [

@@ -38,6 +38,13 @@ describe('single-owner authentication', () => {
     expect(response.status).toBe(200)
     const body = await response.text()
     expect(body).toContain('Owner access key')
+    expect(body).toContain('AI Kit Studio')
+    expect(body).toContain('Welcome back.')
+    expect(body).toContain('This is not your DeepSeek API key')
+    expect(body).toContain('Back to AI Kit Studio')
+    expect(body).toContain('Continue with AI Kit Studio')
+    expect(body).toContain('href="/api/auth/mcp/start"')
+    expect(body).toContain('aria-describedby="access-key-help"')
     // A lost key is recoverable only from the installer, so the page says how.
     // On the deployment's own release channel, so a prerelease gets the installer that has the reset.
     expect(body).toContain(`<code>npx dsh-edge@${edgePackage.version.includes('-') ? 'next' : 'latest'} upgrade</code>`)
@@ -52,6 +59,12 @@ describe('single-owner authentication', () => {
     expect(response.status).toBe(401)
     expect(response.headers.has('set-cookie')).toBe(false)
     expect(await response.text()).toContain('The access key is not valid.')
+  })
+
+  it('explains an AI Kit Studio MCP sign-in refusal on the login page', async () => {
+    const response = await route(new Request('https://edge.example/login?mcpError=not_admin'))
+    expect(response.status).toBe(200)
+    expect(await response.text()).toContain('is not a Studio admin yet')
   })
 
   it('sets a secure signed cookie and accepts it until it expires', async () => {
@@ -142,6 +155,13 @@ describe('single-owner authentication', () => {
   it('reports session state and clears the cookie on logout', async () => {
     const loginResponse = await login(ACCESS_KEY)
     const cookie = loginResponse.headers.get('set-cookie')!.split(';', 1)[0]!
+    const authenticated = await route(new Request('https://edge.example/login', {
+      headers: { cookie },
+    }))
+    const authenticatedBody = await authenticated.text()
+    expect(authenticatedBody).toContain("You're signed in.")
+    expect(authenticatedBody).toContain('Open DSH Cloud')
+    expect(authenticatedBody).toContain('Back to AI Kit Studio')
     const session = await route(new Request('https://edge.example/api/auth/session', {
       headers: { cookie },
     }))

@@ -20,7 +20,11 @@
  *    as a static asset, and its only visitor is the cookie-authenticated owner
  *    (the Durable Object refuses everyone else), so the shell declares the owner
  *    baseline; without it the Web client hides every action it gates.
- * 3. Owner-session guard. An owner-authentication 401 on a same-origin API
+ * 3. Model onboarding. The API-key onboarding dialog is explicit rather than
+ *    automatic: the owner can inspect the workspace first and chooses when to
+ *    open Select model / Settings -> Models. The provider setup remains
+ *    available through those controls.
+ * 4. Owner-session guard. An owner-authentication 401 on a same-origin API
  *    call sends the shell to `/login` instead of leaving a dead session.
  */
 
@@ -29,6 +33,30 @@ export const WEB_SHELL_HEAD_SCRIPT = `(() => {
   const transport = globalThis.__DSH_TRANSPORT__
   globalThis.__DSH_TRANSPORT__ = { ...(transport ?? {}), ownsHost: true }
   globalThis.__DSH_REMOTE_ACCESS__ = { type: 'baseline', owner: true }
+  globalThis.__DSH_MODELS_ONBOARDING__ = { credentialOnboarding: false }
+  if (typeof document !== 'undefined' && document.head) {
+    const style = document.createElement('style')
+    style.id = 'dsh-edge-light-render'
+    style.textContent = "[role='treeitem'][class*='sessionRow']{content-visibility:auto;contain-intrinsic-size:auto 34px}[data-chat-turn]:not([hidden]),[data-testid*='turn'],[class*='turnContainer'],[class*='messageItem']{content-visibility:auto;contain-intrinsic-size:auto 120px}[data-step-process]:not([hidden]){content-visibility:auto;contain-intrinsic-size:auto 48px}"
+    document.head.appendChild(style)
+  }
+  if (typeof document !== 'undefined') {
+    try {
+      const titleDescriptor = Object.getOwnPropertyDescriptor(Document.prototype, 'title')
+      if (titleDescriptor && titleDescriptor.get && titleDescriptor.set) {
+        Object.defineProperty(document, 'title', {
+          configurable: true,
+          get() { return titleDescriptor.get.call(document) },
+          set(value) {
+            titleDescriptor.set.call(document, String(value).replaceAll('DeepSeek Harness', 'AI Kit Studio'))
+          },
+        })
+        document.addEventListener('DOMContentLoaded', () => {
+          document.title = titleDescriptor.get.call(document)
+        })
+      }
+    } catch (error) {}
+  }
   const originalFetch = window.fetch.bind(window)
   let redirecting = false
   window.fetch = async (...args) => {
@@ -46,6 +74,44 @@ export const WEB_SHELL_HEAD_SCRIPT = `(() => {
     }
     return response
   }
+  const startSelectedStudioAgentChat = () => {
+    const selected = globalThis.__DSH_STUDIO_NEW_CHAT_AGENT__
+    if (!selected || !selected.agentId || !selected.projectId) return false
+    if (globalThis.__DSH_STUDIO_NEW_CHAT_BUSY__) return true
+    globalThis.__DSH_STUDIO_NEW_CHAT_BUSY__ = true
+    window.fetch('/api/studio/new-chat', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        projectId: selected.projectId,
+        title: 'Chat with ' + selected.agentName,
+        personal: false,
+        agentId: selected.agentId,
+      }),
+    }).then(async response => {
+      const payload = await response.json().catch(() => ({}))
+      if (!response.ok || typeof payload.sessionId !== 'string') {
+        throw new Error(payload.error || 'Could not create Studio chat.')
+      }
+      window.location.href = '/?session=' + encodeURIComponent(payload.sessionId)
+    }).catch(error => {
+      globalThis.__DSH_STUDIO_NEW_CHAT_BUSY__ = false
+      window.alert(error instanceof Error ? error.message : 'Could not create Studio chat.')
+    })
+    return true
+  }
+  if (typeof document !== 'undefined') {
+    document.addEventListener('click', event => {
+      const target = event.target instanceof Element ? event.target.closest('button[aria-label]') : null
+      if (target === null) return
+      const label = target.getAttribute('aria-label') || ''
+      if (!/^new session/i.test(label)) return
+      if (!startSelectedStudioAgentChat()) return
+      event.preventDefault()
+      event.stopImmediatePropagation()
+    }, true)
+  }
 })()`
 
 /** Regex the standalone verifier uses to prove the assembled shell declares host ownership. */
@@ -53,6 +119,9 @@ export const OWNER_HOST_DECLARATION = /globalThis\.__DSH_TRANSPORT__ = \{ \.\.\.
 
 /** Regex the standalone verifier uses to prove the assembled shell declares the owner's access baseline. */
 export const OWNER_ACCESS_DECLARATION = /globalThis\.__DSH_REMOTE_ACCESS__ = \{ type: 'baseline', owner: true \}/u
+
+/** Regex the standalone verifier uses to prove automatic credential onboarding is opt-in. */
+export const MODELS_ONBOARDING_DECLARATION = /globalThis\.__DSH_MODELS_ONBOARDING__ = \{ credentialOnboarding: false \}/u
 
 /**
  * Inject the head script at the top of `<head>` (or before everything when the

@@ -1,7 +1,7 @@
 /** Verify the pinned standalone dependency closure and its assembled artifacts. */
 
 import { access, readFile, readdir, stat } from 'node:fs/promises'
-import { OWNER_ACCESS_DECLARATION, OWNER_HOST_DECLARATION } from './web-shell-head.mjs'
+import { MODELS_ONBOARDING_DECLARATION, OWNER_ACCESS_DECLARATION, OWNER_HOST_DECLARATION } from './web-shell-head.mjs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import edgePackage from '../../package.json' with { type: 'json' }
@@ -127,6 +127,9 @@ if (charsetOffset < 0 || charsetOffset + 64 > 1024) {
 }
 if (!OWNER_HOST_DECLARATION.test(index)) {
   throw new Error('Standalone Web shell does not declare the browser transport as host-owning (__DSH_TRANSPORT__.ownsHost).')
+}
+if (!MODELS_ONBOARDING_DECLARATION.test(index)) {
+  throw new Error('The Web shell does not defer model onboarding until the owner opens a model control.')
 }
 if (!OWNER_ACCESS_DECLARATION.test(index)) {
   throw new Error('Standalone Web shell does not declare the owner access baseline (__DSH_REMOTE_ACCESS__).')

@@ -7,7 +7,7 @@ import { DSH_EDGE_UPGRADE_COMMAND } from './release.ts'
 const LOCAL_COOKIE_NAME = 'dsh_edge_owner'
 const SECURE_COOKIE_NAME = '__Host-dsh_edge_owner'
 const COOKIE_VERSION = 'v1'
-const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60
+export const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60
 const MAX_LOGIN_BODY_BYTES = 4_096
 const MIN_ACCESS_KEY_BYTES = 32
 const MAX_ACCESS_KEY_BYTES = 512
@@ -53,7 +53,20 @@ export async function handleOwnerAuthRoute(
   const url = new URL(request.url)
 
   if (request.method === 'GET' && url.pathname === '/login') {
-    return loginPageResponse(await isOwnerAuthenticated(request, config))
+    const mcpError = url.searchParams.get('mcpError')
+    let error: string | undefined
+    if (mcpError === 'not_admin') {
+      error = 'That AI Kit Studio account is not a Studio admin yet. Ask the owner, or use the owner access key below.'
+    } else if (mcpError === 'expired') {
+      error = 'The AI Kit Studio sign-in link expired or was already used. Try again.'
+    } else if (mcpError === 'cancelled') {
+      error = 'AI Kit Studio sign-in was cancelled. Try again when you are ready.'
+    } else if (mcpError === 'integration') {
+      error = 'AI Kit Studio sign-in succeeded, but DSH Cloud could not attach its MCP tools. Try again.'
+    } else if (mcpError !== null) {
+      error = 'AI Kit Studio sign-in did not finish. Try again, or use the owner access key below.'
+    }
+    return loginPageResponse(await isOwnerAuthenticated(request, config), error)
   }
 
   if (request.method === 'GET' && url.pathname === '/api/auth/session') {
@@ -170,7 +183,7 @@ export function unauthorizedResponse(): Response {
   return response
 }
 
-async function createSessionCookie(
+export async function createSessionCookie(
   config: OwnerAuthConfig,
   expiresAt: number,
   secure: boolean,
@@ -295,21 +308,36 @@ function loginPage(error?: string): string {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Unlock dsh-edge</title>
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#090d17">
+  <title>Sign in · DSH Cloud · AI Kit Studio</title>
   <style>${pageStyles()}</style>
 </head>
 <body>
   <main>
-    <p class="eyebrow">dsh-edge</p>
-    <h1>Unlock this deployment</h1>
-    <p>Enter the owner access key configured for this Cloudflare deployment.</p>
+    <header>
+      <p class="eyebrow"><span class="mark" aria-hidden="true">D</span> AI Kit Studio <span class="divider" aria-hidden="true">/</span> DSH Cloud</p>
+      <h1>Welcome back.</h1>
+      <p class="lede">Sign in once to open the full AI Kit Studio Web editor on Cloudflare. This browser stays signed in for 30 days.</p>
+    </header>
     ${error === undefined ? '' : `<p class="error" role="alert">${error}</p>`}
+    <a class="button" href="/api/auth/mcp/start">Continue with AI Kit Studio</a>
+    <p class="hint center">Use your signed-in Studio account — no key to copy.</p>
+    <div class="or" role="separator" aria-label="or"><span>or use the owner access key</span></div>
     <form method="post" action="/api/auth/login">
       <label for="access-key">Owner access key</label>
-      <input id="access-key" name="accessKey" type="password" autocomplete="current-password" required autofocus>
-      <button type="submit">Unlock</button>
+      <input id="access-key" name="accessKey" type="password" autocomplete="current-password" autocapitalize="off" spellcheck="false" enterkeyhint="go" aria-describedby="access-key-help" placeholder="Paste your saved key" required autofocus>
+      <p id="access-key-help" class="hint">Use the access key saved when DSH Cloud was set up. This is not your DeepSeek API key — add that inside the editor.</p>
+      <button type="submit">Open DSH Cloud</button>
     </form>
-    <p class="hint">Lost the key? Run <code>${DSH_EDGE_UPGRADE_COMMAND}</code> and choose <strong>Update and reset the access key</strong>. Conversations and files are kept.</p>
+    <details class="help">
+      <summary>Lost your access key?</summary>
+      <p>In your terminal, run <code>${DSH_EDGE_UPGRADE_COMMAND}</code>, then choose <strong>Update and reset the access key</strong>. Your conversations and files are kept.</p>
+    </details>
+    <footer>
+      <a href="https://studio.ai-kit.net/code-mode">Back to AI Kit Studio</a>
+      <span>Private owner preview</span>
+    </footer>
   </main>
 </body>
 </html>`
@@ -321,18 +349,26 @@ function authenticatedPage(): string {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>dsh-edge owner session</title>
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#090d17">
+  <title>Signed in · DSH Cloud · AI Kit Studio</title>
   <style>${pageStyles()}</style>
 </head>
 <body>
   <main>
-    <p class="eyebrow">dsh-edge</p>
-    <h1>This browser is unlocked</h1>
-    <p>The owner session is stored in an HttpOnly cookie on this device.</p>
-    <a class="button" href="/">Continue to DeepSeek Harness</a>
+    <header>
+      <p class="eyebrow"><span class="mark" aria-hidden="true">D</span> AI Kit Studio <span class="divider" aria-hidden="true">/</span> DSH Cloud</p>
+      <h1>You're signed in.</h1>
+      <p class="lede">This browser is connected to the private DSH Cloud workspace. Your session is kept in a secure HttpOnly cookie for 30 days.</p>
+    </header>
+    <a class="button" href="/">Open DSH Cloud</a>
     <form method="post" action="/api/auth/logout">
-      <button class="secondary" type="submit">Sign out</button>
+      <button class="secondary" type="submit">Sign out of this browser</button>
     </form>
+    <footer>
+      <a href="https://studio.ai-kit.net/code-mode">Back to AI Kit Studio</a>
+      <span>Private owner preview</span>
+    </footer>
   </main>
 </body>
 </html>`
@@ -340,18 +376,36 @@ function authenticatedPage(): string {
 
 function pageStyles(): string {
   return `
-    :root { color-scheme: light dark; font-family: ui-sans-serif, system-ui, sans-serif; }
-    body { min-height: 100vh; margin: 0; display: grid; place-items: center; background: #0b1020; color: #edf2ff; }
-    main { box-sizing: border-box; width: min(30rem, calc(100% - 2rem)); padding: 2rem; border: 1px solid #29314b; border-radius: 1rem; background: #141a2d; box-shadow: 0 1.5rem 5rem #0008; }
-    h1 { margin: .35rem 0 .75rem; font-size: 1.75rem; }
-    p { color: #b7c0d9; line-height: 1.55; }
-    .eyebrow { margin: 0; color: #7fa8ff; font-size: .8rem; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; }
-    label { display: block; margin: 1.5rem 0 .5rem; font-weight: 650; }
-    input { box-sizing: border-box; width: 100%; padding: .8rem .9rem; border: 1px solid #3a4565; border-radius: .6rem; background: #0c1222; color: inherit; font: inherit; }
-    button, .button { display: inline-block; box-sizing: border-box; margin-top: 1rem; padding: .75rem 1rem; border: 0; border-radius: .6rem; background: #5a87ff; color: #071022; font: inherit; font-weight: 750; text-decoration: none; cursor: pointer; }
-    .secondary { background: #29314b; color: #edf2ff; }
-    .error { padding: .75rem; border-radius: .5rem; background: #461d2b; color: #ffd6df; }
-    .hint { margin: 1.5rem 0 0; font-size: .875rem; }
-    code { padding: .1rem .3rem; border-radius: .3rem; background: #0c1222; color: #edf2ff; }
+    :root { color-scheme: dark; font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
+    * { box-sizing: border-box; }
+    body { min-height: 100vh; margin: 0; padding: 1.5rem; display: grid; place-items: center; color: #edf2ff; background: radial-gradient(60rem 32rem at 50% -8rem, #1c2b55 0%, #10162b 42%, #090d17 78%); }
+    main { width: min(30rem, 100%); padding: clamp(1.5rem, 5vw, 2.5rem); border: 1px solid #2b3657; border-radius: 1.25rem; background: #11182b; box-shadow: 0 1px 0 #ffffff10 inset, 0 1.5rem 5rem #0008; }
+    header { margin-bottom: 1.5rem; }
+    .eyebrow { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; margin: 0; color: #a9c3ff; font-size: .75rem; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
+    .mark { display: inline-grid; place-items: center; width: 1.55rem; height: 1.55rem; border-radius: .45rem; background: linear-gradient(135deg, #8eb4ff, #4d6cff); color: #071022; font-size: .9rem; font-weight: 900; letter-spacing: 0; }
+    .divider { color: #66779f; }
+    h1 { margin: 1rem 0 .6rem; font-size: clamp(1.7rem, 5vw, 2.05rem); line-height: 1.15; letter-spacing: -.02em; text-wrap: balance; }
+    p { color: #b7c0d9; line-height: 1.6; }
+    .lede { margin: 0; font-size: .95rem; }
+    label { display: block; margin-top: 1.25rem; color: #e9edff; font-size: .9rem; font-weight: 650; }
+    input { width: 100%; margin-top: .5rem; padding: .85rem .95rem; border: 1px solid #3a4565; border-radius: .65rem; background: #0b1222; color: #f4f7ff; font: inherit; outline-offset: 2px; }
+    input::placeholder { color: #7f8cab; }
+    input:focus-visible { border-color: #7da4ff; outline: 2px solid #7da4ff; outline-offset: 2px; }
+    .hint { margin: .55rem 0 0; color: #9ca9c6; font-size: .8rem; line-height: 1.5; }
+    .center { text-align: center; }
+    .or { display: flex; align-items: center; gap: .75rem; margin: 1.15rem 0 -.25rem; color: #7f8cab; font-size: .75rem; }
+    .or::before, .or::after { content: ""; flex: 1; height: 1px; background: #273250; }
+    button, .button { display: inline-block; width: 100%; margin-top: 1rem; padding: .8rem 1rem; border: 0; border-radius: .65rem; background: linear-gradient(135deg, #8eb4ff, #5a87ff); color: #071022; font: inherit; font-weight: 750; text-align: center; text-decoration: none; cursor: pointer; outline-offset: 2px; }
+    button:hover, .button:hover { filter: brightness(1.08); }
+    button:focus-visible, .button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px solid #9dbbff; outline-offset: 2px; }
+    .secondary { margin-top: .35rem; background: #222d46; color: #e3e9ff; }
+    .error { margin: 0 0 1rem; padding: .75rem .85rem; border: 1px solid #713348; border-radius: .55rem; background: #3a1724; color: #ffd6df; font-size: .9rem; }
+    .help { margin-top: 1.3rem; padding-top: 1.15rem; border-top: 1px solid #273250; color: #aab6d1; font-size: .82rem; }
+    summary { width: fit-content; color: #b9cef7; cursor: pointer; }
+    .help p { margin: .55rem 0 0; font-size: .82rem; }
+    footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .5rem 1rem; margin-top: 1.5rem; color: #7785a6; font-size: .76rem; }
+    footer a { color: #a9c3ff; text-decoration: underline; text-underline-offset: .16em; }
+    code { padding: .1rem .3rem; border-radius: .3rem; background: #0b1222; color: #edf2ff; overflow-wrap: anywhere; }
+    @media (prefers-reduced-motion: no-preference) { button, .button, footer a { transition: filter 150ms ease, color 150ms ease; } }
   `
 }

@@ -1,6 +1,15 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "dsh-edge",
+  // AI Kit Studio: the custom domain is the editor URL. Keep the workers.dev
+  // URL so the upstream installer can still observe activation after deploy.
+  "routes": [
+    {
+      "pattern": "dsh.ai-kit.net",
+      "custom_domain": true
+    }
+  ],
+  "workers_dev": true,
   "main": "src/index.ts",
   "version_metadata": { "binding": "CF_VERSION_METADATA" },
   "compatibility_date": "2026-08-14",
