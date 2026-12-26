@@ -10,7 +10,7 @@ diff --git a/lib/client.js b/lib/client.js
  					},
  					...getTriggerProps(row.blank ? void 0 : {
  						kind: "session",
-@@ -3660,7 +3660,498 @@
+@@ -3660,7 +3660,500 @@
  		* @param props - composed slot props (shell owner share + store + injected actions).
  		* @returns the region element tree.
  		*/
@@ -361,7 +361,9 @@ diff --git a/lib/client.js b/lib/client.js
 +				return () => { cancelled = true; };
 +			}, []);
 +			react.useEffect(() => {
-+				if (state.phase === "ready" && state.activeOrgId !== null) void studioCacheRefresh(state.activeOrgId, state.orgs);
++				if (state.phase !== "ready" || state.activeOrgId === null) return;
++				const timer = window.setTimeout(() => { void studioCacheRefresh(state.activeOrgId, state.orgs); }, 1500);
++				return () => window.clearTimeout(timer);
 +			}, [state.phase, state.activeOrgId]);
 +			react.useEffect(() => {
 +				if (state.phase === "ready") void hydrateStudioQueue();
@@ -509,7 +511,7 @@ diff --git a/lib/client.js b/lib/client.js
  			const home = useHostInfo((info) => info.home);
  			const shortcuts = useShortcuts((rows) => rows);
  			const searchShortcut = shortcuts.find((row) => row.id === "session.search");
-@@ -3941,6 +4432,10 @@
+@@ -3941,6 +4434,10 @@
  			return (0, react_jsx_runtime.jsxs)("div", {
  				className: clsx(WorkspaceBrowser_module_css_default.root, !wide && WorkspaceBrowser_module_css_default.rail),
  				children: [
