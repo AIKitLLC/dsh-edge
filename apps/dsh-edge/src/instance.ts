@@ -728,45 +728,6 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     return studioResultJson(result) as Record<string, unknown>
   }
 
-  /** Diagnostic: inspect the raw first Studio project-chat row for available linkage fields. */
-  async inspectStudioProjectChatRow(projectPublicId: string): Promise<Record<string, unknown>> {
-    await this.requireStudioConnector()
-    if (!/^[A-Za-z0-9_-]{1,80}$/u.test(projectPublicId)) throw new Error('Invalid Studio project id.')
-    const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
-      tool: 'get_projects_publicid_chats', arguments: { publicId: projectPublicId, query: { limit: 1, page: 1 } },
-    })
-    const value = studioResultJson(result)
-    const rows: unknown[] = Array.isArray(value) ? value as unknown[] : typeof value === 'object' && value !== null && Array.isArray((value as { data?: unknown }).data) ? (value as { data: unknown[] }).data : []
-    const first = rows[0]
-    const firstObject = typeof first === 'object' && first !== null ? first as Record<string, unknown> : null
-    return { first: firstObject, keys: firstObject === null ? [] : Object.keys(firstObject) }
-  }
-
-  /** Diagnostic: test whether an agentDurableObjectId works as a message API session id. */
-  async previewStudioMessagesById(sessionId: string): Promise<{ count: number; hasMore: boolean; roles: string[]; firstKeys: string[]; firstIdType?: string }> {
-    await this.requireStudioConnector()
-    const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
-      tool: 'get_chat_sessions_sessionid_messages', arguments: { sessionId, query: { limit: 100, compact: 'true' } },
-    })
-    const value = studioResultJson(result) as unknown
-    let rows: unknown[] = []
-    if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
-      const record = value as Record<string, unknown>
-      const data = record.data
-      const dataObject = typeof data === 'object' && data !== null && !Array.isArray(data) ? data as Record<string, unknown> : undefined
-      if (Array.isArray(dataObject?.messages)) rows = dataObject.messages
-      else if (Array.isArray(record.messages)) rows = record.messages
-    }
-    const first = rows[0]
-    const firstObject = typeof first === 'object' && first !== null ? first as Record<string, unknown> : undefined
-    const page = studioChatMessagesFromResult(result)
-    return {
-      count: page.messages.length, hasMore: page.hasMore, roles: page.messages.slice(0, 8).map(message => message.role),
-      firstKeys: firstObject === undefined ? [] : Object.keys(firstObject),
-      ...(firstObject === undefined ? {} : { firstIdType: typeof firstObject.id }),
-    }
-  }
-
   /** Messages of a Studio work item thread chat. */
   async getStudioWorkItemMessages(id: string): Promise<Record<string, unknown>> {
     await this.requireStudioConnector()

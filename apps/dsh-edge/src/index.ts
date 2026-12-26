@@ -187,26 +187,6 @@ export default {
           return jsonResponse({ error: error instanceof Error ? error.message : 'Could not search Studio operations.' }, 502)
         }
       }
-      if (request.method === 'GET' && url.pathname === '/api/studio/project-chat-row-debug') {
-        const projectId = url.searchParams.get('projectId')
-        if (projectId === null || projectId === '') return jsonResponse({ error: 'projectId is required.' }, 400)
-        try {
-          const pending = instanceStub.inspectStudioProjectChatRow(projectId) as Promise<Record<string, unknown>>
-          return jsonResponse(await pending)
-        } catch (error) {
-          return jsonResponse({ error: error instanceof Error ? error.message : 'Could not inspect Studio project chat row.' }, 502)
-        }
-      }
-      if (request.method === 'GET' && url.pathname === '/api/studio/messages-preview') {
-        const sessionId = url.searchParams.get('sessionId')
-        if (sessionId === null || sessionId === '') return jsonResponse({ error: 'sessionId is required.' }, 400)
-        try {
-          const pending = instanceStub.previewStudioMessagesById(sessionId) as Promise<{ count: number; hasMore: boolean; roles: string[] }>
-          return jsonResponse(await pending)
-        } catch (error) {
-          return jsonResponse({ error: error instanceof Error ? error.message : 'Could not preview Studio messages.' }, 502)
-        }
-      }
       if (request.method === 'POST' && url.pathname === '/api/studio/chat-message') {
         try {
           const body = await readJsonObject(request, 32_000)
