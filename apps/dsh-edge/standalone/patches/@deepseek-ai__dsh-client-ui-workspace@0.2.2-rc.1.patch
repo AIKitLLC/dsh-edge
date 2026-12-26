@@ -10,7 +10,7 @@ diff --git a/lib/client.js b/lib/client.js
  					},
  					...getTriggerProps(row.blank ? void 0 : {
  						kind: "session",
-@@ -3660,7 +3660,500 @@
+@@ -3660,7 +3660,529 @@
  		* @param props - composed slot props (shell owner share + store + injected actions).
  		* @returns the region element tree.
  		*/
@@ -448,11 +448,13 @@ diff --git a/lib/client.js b/lib/client.js
 +			const [open, setOpen] = react.useState(false);
 +			const [text, setText] = react.useState("");
 +			const [status, setStatus] = react.useState("");
++			const [messages, setMessages] = react.useState([]);
++			const [editStatus, setEditStatus] = react.useState("");
 +			react.useEffect(() => {
 +				let cancelled = false;
 +				const refresh = () => {
 +					const next = new URLSearchParams(window.location.search).get("session");
-+					setSessionId(next); setOpen(false); setText(""); setStatus("");
++					setSessionId(next); setOpen(false); setText(""); setStatus(""); setMessages([]); setEditStatus("");
 +					if (next === null || next === "") { setIsStudio(false); return; }
 +					fetch("/api/studio/session-status?sessionId=" + encodeURIComponent(next), { credentials: "same-origin" }).then((response) => response.ok ? response.json() : null).then((payload) => { if (!cancelled) setIsStudio(Boolean(payload && payload.studio)); }).catch(() => { if (!cancelled) setIsStudio(false); });
 +				};
@@ -461,6 +463,16 @@ diff --git a/lib/client.js b/lib/client.js
 +				window.addEventListener("popstate", refresh);
 +				return () => { cancelled = true; window.removeEventListener("dsh-studio-session-change", refresh); window.removeEventListener("popstate", refresh); };
 +			}, []);
++			react.useEffect(() => {
++				if (!open || sessionId === null) return;
++				let cancelled = false;
++				fetch("/api/studio/messages?sessionId=" + encodeURIComponent(sessionId), { credentials: "same-origin" }).then(async (response) => {
++					const payload = await response.json().catch(() => ({}));
++					if (!response.ok) throw new Error(payload.error || "Could not load Studio messages.");
++					if (!cancelled) setMessages(Array.isArray(payload.messages) ? payload.messages : []);
++				}).catch((error) => { if (!cancelled) setEditStatus(error instanceof Error ? error.message : "Could not load Studio messages."); });
++				return () => { cancelled = true; };
++			}, [open, sessionId]);
 +			if (!isStudio || sessionId === null) return null;
 +			const send = async () => {
 +				if (text.trim() === "") return;
@@ -480,6 +492,18 @@ diff --git a/lib/client.js b/lib/client.js
 +					setStatus("Message sent; reply not synced yet");
 +				} catch (error) { setStatus(error instanceof Error ? error.message : "Could not send message to Studio."); }
 +			};
++			const editMessage = async (message) => {
++				if (!message.id) return;
++				const next = window.prompt("Edit message in Studio", message.content);
++				if (next === null || next.trim() === "") return;
++				setEditStatus("Editing message…");
++				try {
++					const response = await fetch("/api/studio/chat-edit", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId, messageId: message.id, content: next }) });
++					const payload = await response.json().catch(() => ({}));
++					if (!response.ok) throw new Error(payload.error || "Could not edit Studio message.");
++					setEditStatus("Edit sent to Studio");
++				} catch (error) { setEditStatus(error instanceof Error ? error.message : "Could not edit Studio message."); }
++			};
 +
 +			return (0, react_jsx_runtime.jsxs)("div", { style: { position: "fixed", right: "16px", bottom: "16px", zIndex: 1000 }, children: [
 +				(0, react_jsx_runtime.jsx)("button", { type: "button", onClick: () => setOpen((value) => !value), style: { padding: "8px 12px", borderRadius: "8px", border: "1px solid #475569", background: "#1e293b", color: "#e2e8f0", cursor: "pointer" }, children: open ? "Close Studio reply" : "Reply in Studio" }),
@@ -489,6 +513,11 @@ diff --git a/lib/client.js b/lib/client.js
 +					(0, react_jsx_runtime.jsxs)("div", { style: { display: "flex", alignItems: "center", gap: "8px" }, children: [
 +						(0, react_jsx_runtime.jsx)("button", { type: "button", onClick: () => void send(), disabled: text.trim() === "" || status === "Sending…", children: "Send to Studio" }),
 +						(0, react_jsx_runtime.jsx)("span", { role: "status", style: { fontSize: "11px", opacity: 0.8 }, children: status })
++					] }),
++					(0, react_jsx_runtime.jsxs)("div", { style: { borderTop: "1px solid #334155", paddingTop: "6px", display: "flex", flexDirection: "column", gap: "3px", maxHeight: "170px", overflow: "auto" }, children: [
++						(0, react_jsx_runtime.jsx)("div", { style: { fontSize: "11px", opacity: 0.75 }, children: "Studio messages (click to edit)" }),
++						messages.length === 0 ? (0, react_jsx_runtime.jsx)("div", { style: { fontSize: "11px", opacity: 0.6 }, children: "No messages loaded" }) : messages.map((message, index) => (0, react_jsx_runtime.jsx)("button", { type: "button", disabled: !message.id, onClick: () => void editMessage(message), style: { textAlign: "left", background: "transparent", color: "#93c5fd", border: 0, padding: "2px 0", cursor: message.id ? "pointer" : "default", fontSize: "11px" }, children: (message.role === "user" ? "You: " : "Studio: ") + String(message.content || "").slice(0, 120) }, message.id || String(index))),
++						editStatus ? (0, react_jsx_runtime.jsx)("span", { role: "status", style: { fontSize: "11px", opacity: 0.8 }, children: editStatus }) : null
 +					] })
 +				] }) : null
 +			] });
@@ -511,7 +540,7 @@ diff --git a/lib/client.js b/lib/client.js
  			const home = useHostInfo((info) => info.home);
  			const shortcuts = useShortcuts((rows) => rows);
  			const searchShortcut = shortcuts.find((row) => row.id === "session.search");
-@@ -3941,6 +4434,10 @@
+@@ -3941,6 +4463,10 @@
  			return (0, react_jsx_runtime.jsxs)("div", {
  				className: clsx(WorkspaceBrowser_module_css_default.root, !wide && WorkspaceBrowser_module_css_default.rail),
  				children: [

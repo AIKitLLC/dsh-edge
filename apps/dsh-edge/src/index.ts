@@ -221,6 +221,29 @@ export default {
           return jsonResponse({ error: error instanceof Error ? error.message : 'Could not sync Studio chat reply.' }, 502)
         }
       }
+      if (request.method === 'GET' && url.pathname === '/api/studio/messages') {
+        const sessionId = url.searchParams.get('sessionId')
+        if (sessionId === null || sessionId === '') return jsonResponse({ error: 'sessionId is required.' }, 400)
+        try {
+          const pending = instanceStub.listStudioChatMessages(sessionId) as Promise<{ messages: unknown[] }>
+          return jsonResponse(await pending)
+        } catch (error) {
+          return jsonResponse({ error: error instanceof Error ? error.message : 'Could not load Studio chat messages.' }, 502)
+        }
+      }
+      if (request.method === 'POST' && url.pathname === '/api/studio/chat-edit') {
+        try {
+          const body = await readJsonObject(request, 64_000)
+          if (typeof body.sessionId !== 'string' || typeof body.messageId !== 'string' || typeof body.content !== 'string') {
+            return jsonResponse({ error: 'sessionId, messageId and content are required.' }, 400)
+          }
+          const mode = body.mode === 'replace' ? 'replace' : 'branch'
+          const pending = instanceStub.editStudioChatMessage(body.sessionId, body.messageId, body.content, mode) as Promise<Record<string, unknown>>
+          return jsonResponse(await pending)
+        } catch (error) {
+          return jsonResponse({ error: error instanceof Error ? error.message : 'Could not edit Studio chat message.' }, 502)
+        }
+      }
       const studioChatsRoute = /^\/api\/studio\/projects\/([A-Za-z0-9_-]{1,80})\/chats$/u.exec(url.pathname)
       if (request.method === 'GET' && studioChatsRoute !== null) {
         try {

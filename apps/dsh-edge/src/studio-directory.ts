@@ -38,6 +38,7 @@ export interface StudioChatSessionRecord {
 }
 
 export interface StudioChatMessage {
+  id?: string
   role: string
   content: string
 }
@@ -203,7 +204,7 @@ export function studioChatMessagesFromResult(result: McpCallResult): StudioChatM
   const data = studioDataObject(result)
   const messages = Array.isArray(data.messages) ? data.messages.flatMap(row => {
     if (!isRecord(row) || typeof row.role !== 'string' || typeof row.content !== 'string') return []
-    return [{ role: row.role, content: row.content }]
+    return [{ ...(typeof row.id === 'string' ? { id: row.id } : {}), role: row.role, content: row.content }]
   }) : []
   return {
     messages,

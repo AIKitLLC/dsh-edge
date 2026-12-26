@@ -1096,6 +1096,30 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     return { synced: fresh.length, total: messages.length, pending: false }
   }
 
+  /** List current Studio messages (with ids) for the linked session's edit UI. */
+  async listStudioChatMessages(sessionId: string): Promise<{ messages: StudioChatMessage[] }> {
+    await this.requireStudioConnector()
+    const transcripts = await this.ctx.storage.get<Record<string, { studioSessionId: string; loaded?: boolean }>>('dsh-edge:studio-transcript-map') ?? {}
+    const link = transcripts[sessionId]
+    if (link === undefined) throw new Error('This session is not linked to an AI Kit Studio chat.')
+    return { messages: await this.fetchAllStudioMessages(link.studioSessionId) }
+  }
+
+  /** Edit one Studio chat message (creates a branch on Studio's message tree). */
+  async editStudioChatMessage(sessionId: string, messageId: string, newContent: string, mode: 'branch' | 'replace' = 'branch'): Promise<Record<string, unknown>> {
+    await this.requireStudioConnector()
+    if (messageId.trim() === '' || messageId.length > 260) throw new Error('A valid Studio message id is required.')
+    if (newContent.trim() === '' || newContent.length > 8_000) throw new Error('Edited message must be between 1 and 8000 characters.')
+    const transcripts = await this.ctx.storage.get<Record<string, { studioSessionId: string; loaded?: boolean }>>('dsh-edge:studio-transcript-map') ?? {}
+    const link = transcripts[sessionId]
+    if (link === undefined) throw new Error('This session is not linked to an AI Kit Studio chat.')
+    const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
+      tool: 'post_chat_sessions_sessionid_edit_message',
+      arguments: { sessionId: link.studioSessionId, body: { editedMessageId: messageId, newContent, mode } },
+    })
+    return studioResultJson(result) as Record<string, unknown>
+  }
+
   private async requireStudioConnector(): Promise<void> {
     const server = (await this.sessions.getMcpServers()).find(entry => entry.serverName === 'aikit-studio')
     if (server === undefined) {
