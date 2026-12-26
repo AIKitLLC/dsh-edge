@@ -957,11 +957,38 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     const transcripts = await this.ctx.storage.get<Record<string, { studioSessionId: string; loaded?: boolean }>>('dsh-edge:studio-transcript-map') ?? {}
     const link = transcripts[sessionId]
     if (link === undefined) throw new Error('This session is not linked to an AI Kit Studio chat.')
+    const before = await this.fetchAllStudioMessages(link.studioSessionId)
     const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
       tool: 'post_chat_sessions_sessionid_messages',
       arguments: { sessionId: link.studioSessionId, body: { content, idempotencyKey: `dsh-edge-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}` } },
     })
+    const counts = await this.ctx.storage.get<Record<string, number>>('dsh-edge:studio-imported-count') ?? {}
+    counts[sessionId] = before.length + 1
+    await this.ctx.storage.put('dsh-edge:studio-imported-count', counts)
+    await this.sessions.importStudioMessages(SessionId(sessionId), [{ role: 'user', content }])
     return studioResultJson(result) as Record<string, unknown>
+  }
+
+  /** Append any Studio messages produced after the last native import. */
+  async syncStudioChatReply(sessionId: string): Promise<{ synced: number; total: number; pending: boolean }> {
+    await this.requireStudioConnector()
+    const transcripts = await this.ctx.storage.get<Record<string, { studioSessionId: string; loaded?: boolean }>>('dsh-edge:studio-transcript-map') ?? {}
+    const link = transcripts[sessionId]
+    if (link === undefined) throw new Error('This session is not linked to an AI Kit Studio chat.')
+    const counts = await this.ctx.storage.get<Record<string, number>>('dsh-edge:studio-imported-count') ?? {}
+    const count = counts[sessionId]
+    const messages = await this.fetchAllStudioMessages(link.studioSessionId)
+    if (count === undefined) {
+      counts[sessionId] = messages.length
+      await this.ctx.storage.put('dsh-edge:studio-imported-count', counts)
+      return { synced: 0, total: messages.length, pending: true }
+    }
+    if (messages.length <= count) return { synced: 0, total: messages.length, pending: true }
+    const fresh = messages.slice(count).filter(message => message.role === 'user' || message.role === 'assistant')
+    if (fresh.length > 0) await this.sessions.importStudioMessages(SessionId(sessionId), fresh)
+    counts[sessionId] = messages.length
+    await this.ctx.storage.put('dsh-edge:studio-imported-count', counts)
+    return { synced: fresh.length, total: messages.length, pending: false }
   }
 
   private async requireStudioConnector(): Promise<void> {
@@ -2612,10 +2639,7 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     await task
   }
 
-  private async hydrateStudioTranscript(sessionId: SessionId): Promise<void> {
-    const map = await this.ctx.storage.get<Record<string, { studioSessionId: string; loaded?: boolean }>>('dsh-edge:studio-transcript-map') ?? {}
-    const link = map[sessionId]
-    if (link === undefined || link.loaded === true) return
+  private async fetchAllStudioMessages(studioSessionId: string): Promise<StudioChatMessage[]> {
     let messages: StudioChatMessage[] = []
     let before: string | undefined
     for (let page = 0; page < 20; page += 1) {
@@ -2623,14 +2647,25 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
       if (before !== undefined) query.before = before
       const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
         tool: 'get_chat_sessions_sessionid_messages',
-        arguments: { sessionId: link.studioSessionId, query },
+        arguments: { sessionId: studioSessionId, query },
       })
       const parsed = studioChatMessagesFromResult(result)
       messages = [...parsed.messages, ...messages]
       if (!parsed.hasMore || parsed.nextBefore === undefined) break
       before = parsed.nextBefore
     }
+    return messages
+  }
+
+  private async hydrateStudioTranscript(sessionId: SessionId): Promise<void> {
+    const map = await this.ctx.storage.get<Record<string, { studioSessionId: string; loaded?: boolean }>>('dsh-edge:studio-transcript-map') ?? {}
+    const link = map[sessionId]
+    if (link === undefined || link.loaded === true) return
+    const messages = await this.fetchAllStudioMessages(link.studioSessionId)
     if (messages.length > 0) await this.sessions.importStudioMessages(sessionId, messages)
+    const counts = await this.ctx.storage.get<Record<string, number>>('dsh-edge:studio-imported-count') ?? {}
+    counts[sessionId] = messages.length
+    await this.ctx.storage.put('dsh-edge:studio-imported-count', counts)
     const fresh = await this.ctx.storage.get<Record<string, { studioSessionId: string; loaded?: boolean }>>('dsh-edge:studio-transcript-map') ?? {}
     const entry = fresh[sessionId]
     if (entry !== undefined && entry.studioSessionId === link.studioSessionId) {

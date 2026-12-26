@@ -10,7 +10,7 @@ diff --git a/lib/client.js b/lib/client.js
  					},
  					...getTriggerProps(row.blank ? void 0 : {
  						kind: "session",
-@@ -3660,7 +3660,459 @@
+@@ -3660,7 +3660,468 @@
  		* @param props - composed slot props (shell owner share + store + injected actions).
  		* @returns the region element tree.
  		*/
@@ -437,9 +437,18 @@ diff --git a/lib/client.js b/lib/client.js
 +					const response = await fetch("/api/studio/chat-message", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId, content: text }) });
 +					const payload = await response.json().catch(() => ({}));
 +					if (!response.ok) throw new Error(payload.error || "Could not send message to Studio.");
-+					setStatus("Sent to Studio"); setText("");
++					setText(""); setStatus("Sent; waiting for Studio reply…");
++					for (let attempt = 0; attempt < 45; attempt += 1) {
++						await new Promise((resolve) => window.setTimeout(resolve, 1500));
++						const syncResponse = await fetch("/api/studio/chat-sync", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId }) });
++						const syncPayload = await syncResponse.json().catch(() => ({}));
++						if (!syncResponse.ok) throw new Error(syncPayload.error || "Could not sync Studio reply.");
++						if (Number(syncPayload.synced) > 0) { setStatus("Studio reply synced"); return; }
++					}
++					setStatus("Message sent; reply not synced yet");
 +				} catch (error) { setStatus(error instanceof Error ? error.message : "Could not send message to Studio."); }
 +			};
++
 +			return (0, react_jsx_runtime.jsxs)("div", { style: { position: "fixed", right: "16px", bottom: "16px", zIndex: 1000 }, children: [
 +				(0, react_jsx_runtime.jsx)("button", { type: "button", onClick: () => setOpen((value) => !value), style: { padding: "8px 12px", borderRadius: "8px", border: "1px solid #475569", background: "#1e293b", color: "#e2e8f0", cursor: "pointer" }, children: open ? "Close Studio reply" : "Reply in Studio" }),
 +				open ? (0, react_jsx_runtime.jsxs)("div", { style: { marginTop: "8px", width: "340px", background: "#0f172a", color: "#e2e8f0", border: "1px solid #334155", borderRadius: "10px", padding: "10px", display: "flex", flexDirection: "column", gap: "6px" }, children: [
@@ -470,7 +479,7 @@ diff --git a/lib/client.js b/lib/client.js
  			const home = useHostInfo((info) => info.home);
  			const shortcuts = useShortcuts((rows) => rows);
  			const searchShortcut = shortcuts.find((row) => row.id === "session.search");
-@@ -3941,6 +4393,10 @@
+@@ -3941,6 +4402,10 @@
  			return (0, react_jsx_runtime.jsxs)("div", {
  				className: clsx(WorkspaceBrowser_module_css_default.root, !wide && WorkspaceBrowser_module_css_default.rail),
  				children: [

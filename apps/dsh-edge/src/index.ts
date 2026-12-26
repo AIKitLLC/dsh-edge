@@ -137,6 +137,16 @@ export default {
           return jsonResponse({ error: error instanceof Error ? error.message : 'Could not send Studio chat message.' }, 502)
         }
       }
+      if (request.method === 'POST' && url.pathname === '/api/studio/chat-sync') {
+        try {
+          const body = await readJsonObject(request, 32_000)
+          if (typeof body.sessionId !== 'string' || body.sessionId === '') return jsonResponse({ error: 'sessionId is required.' }, 400)
+          const pending = instanceStub.syncStudioChatReply(body.sessionId) as Promise<{ synced: number; total: number; pending: boolean }>
+          return jsonResponse(await pending)
+        } catch (error) {
+          return jsonResponse({ error: error instanceof Error ? error.message : 'Could not sync Studio chat reply.' }, 502)
+        }
+      }
       const studioChatsRoute = /^\/api\/studio\/projects\/([A-Za-z0-9_-]{1,80})\/chats$/u.exec(url.pathname)
       if (request.method === 'GET' && studioChatsRoute !== null) {
         try {
