@@ -954,6 +954,23 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     return { number, url, branch }
   }
 
+  /** Close a pull request and delete its head branch created by the GitHub PR flow. */
+  async closeStudioGitHubPullRequest(projectPublicId: string, owner: string, repo: string, number: number, branch: string): Promise<{ closed: boolean; branchDeleted: boolean }> {
+    await this.requireStudioConnector()
+    if (!/^[A-Za-z0-9_-]{1,80}$/u.test(projectPublicId)) throw new Error('Invalid Studio project id.')
+    if (!/^[A-Za-z0-9_.-]{1,100}$/u.test(owner) || !/^[A-Za-z0-9_.-]{1,100}$/u.test(repo)) throw new Error('Invalid GitHub repository.')
+    if (!Number.isSafeInteger(number) || number <= 0) throw new Error('Invalid pull request number.')
+    if (!/^dsh-cloud\/[A-Za-z0-9_.-]{1,100}$/u.test(branch)) throw new Error('Only DSH Cloud branches can be cleaned up by this endpoint.')
+    const token = await this.mintStudioGitHubToken(projectPublicId, owner, repo, 'write')
+    const headers = { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28', 'user-agent': 'dsh-edge-studio', 'content-type': 'application/json' }
+    const closeResponse = await fetch(`https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${number}`, { method: 'PATCH', headers, body: JSON.stringify({ state: 'closed' }) })
+    if (!closeResponse.ok) throw new Error(`Could not close pull request (HTTP ${closeResponse.status}).`)
+    const ref = branch.split('/').map(encodeURIComponent).join('/')
+    const deleteResponse = await fetch(`https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/refs/heads/${ref}`, { method: 'DELETE', headers })
+    if (deleteResponse.status !== 204 && deleteResponse.status !== 404 && !deleteResponse.ok) throw new Error(`Could not delete branch (HTTP ${deleteResponse.status}).`)
+    return { closed: true, branchDeleted: deleteResponse.status === 204 || deleteResponse.ok }
+  }
+
   /** Whether a native session belongs to a Studio chat and has its transcript loaded. */
   async getStudioSessionStatus(sessionId: string): Promise<{ studio: boolean; loaded: boolean }> {
     const transcripts = await this.ctx.storage.get<Record<string, { studioSessionId: string; loaded?: boolean }>>('dsh-edge:studio-transcript-map') ?? {}

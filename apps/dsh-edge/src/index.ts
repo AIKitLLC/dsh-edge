@@ -354,6 +354,19 @@ export default {
           return jsonResponse({ error: error instanceof Error ? error.message : 'Could not create linked GitHub pull request.' }, 502)
         }
       }
+      if (request.method === 'POST' && url.pathname === '/api/studio/github/close-pr') {
+        try {
+          const body = await readJsonObject(request, 32_000)
+          if (typeof body.projectId !== 'string' || typeof body.owner !== 'string' || typeof body.repo !== 'string'
+            || typeof body.number !== 'number' || typeof body.branch !== 'string') {
+            return jsonResponse({ error: 'projectId, owner, repo, number and branch are required.' }, 400)
+          }
+          const pending = instanceStub.closeStudioGitHubPullRequest(body.projectId, body.owner, body.repo, body.number, body.branch) as Promise<{ closed: boolean; branchDeleted: boolean }>
+          return jsonResponse(await pending)
+        } catch (error) {
+          return jsonResponse({ error: error instanceof Error ? error.message : 'Could not close GitHub pull request.' }, 502)
+        }
+      }
       if (request.method === 'GET' && url.pathname === '/api/studio/session-status') {
         const sessionId = url.searchParams.get('sessionId')
         if (sessionId === null || sessionId === '') return jsonResponse({ error: 'sessionId is required.' }, 400)
