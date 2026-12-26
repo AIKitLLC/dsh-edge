@@ -10,7 +10,7 @@ diff --git a/lib/client.js b/lib/client.js
  					},
  					...getTriggerProps(row.blank ? void 0 : {
  						kind: "session",
-@@ -3660,7 +3660,308 @@
+@@ -3660,7 +3660,317 @@
  		* @param props - composed slot props (shell owner share + store + injected actions).
  		* @returns the region element tree.
  		*/
@@ -179,6 +179,7 @@ diff --git a/lib/client.js b/lib/client.js
 +			const [agents, setAgents] = react.useState([]);
 +			const [selectedAgentKey, setSelectedAgentKey] = react.useState("");
 +			const [agentsLoaded, setAgentsLoaded] = react.useState(false);
++			const [isNewChat, setIsNewChat] = react.useState(() => typeof window === "undefined" ? true : new URLSearchParams(window.location.search).get("session") === null);
 +			react.useEffect(() => {
 +				let cancelled = false;
 +				fetch("/api/studio/orgs", { credentials: "same-origin" }).then(async (response) => {
@@ -231,6 +232,16 @@ diff --git a/lib/client.js b/lib/client.js
 +				})();
 +				return () => { cancelled = true; };
 +			}, [state.phase, state.activeOrgId]);
++			react.useEffect(() => {
++				const sync = () => setIsNewChat(new URLSearchParams(window.location.search).get("session") === null);
++				window.addEventListener("popstate", sync);
++				window.addEventListener("dsh-studio-session-change", sync);
++				const timer = window.setInterval(sync, 1500);
++				return () => { window.removeEventListener("popstate", sync); window.removeEventListener("dsh-studio-session-change", sync); window.clearInterval(timer); };
++			}, []);
++			react.useEffect(() => {
++				if (!isNewChat) { window.__DSH_STUDIO_NEW_CHAT_AGENT__ = null; setSelectedAgentKey(""); }
++			}, [isNewChat]);
 +			if (!wide) return null;
 +			const onChange = async (event) => {
 +				const organizationId = Number(event.target.value);
@@ -252,37 +263,35 @@ diff --git a/lib/client.js b/lib/client.js
 +			};
 +			return (0, react_jsx_runtime.jsxs)("div", {
 +				"data-studio-switcher": "true",
-+				style: { margin: "4px 8px 8px", display: "flex", flexDirection: "column", gap: "4px" },
++				style: { display: "flex", alignItems: "center", gap: "6px", minWidth: 0 },
 +				children: [
-+					(0, react_jsx_runtime.jsx)("div", { style: { fontSize: "15px", fontWeight: 600, letterSpacing: "0.01em" }, children: "AI Kit Studio" }),
-+					(0, react_jsx_runtime.jsx)("label", { htmlFor: "aikit-studio-org", style: { fontSize: "11px", opacity: 0.72 }, children: "Studio organization" }),
++					isNewChat ? null : (0, react_jsx_runtime.jsx)("span", { style: { fontSize: "13px", fontWeight: 600, whiteSpace: "nowrap" }, children: "AI Kit Studio" }),
 +					(0, react_jsx_runtime.jsx)("select", {
-+						id: "aikit-studio-org", "aria-label": "Studio organization",
++						id: "aikit-studio-org", "aria-label": "Studio organization", title: "Studio organization",
 +						disabled: switching || state.phase !== "ready",
 +						value: state.activeOrgId === null ? "" : String(state.activeOrgId),
-+						onChange, style: { width: "100%", fontSize: "12px", padding: "4px 6px" },
++						onChange, style: { flex: 1.15, minWidth: 0, fontSize: "12px", padding: "3px 4px", height: "28px" },
 +						children: [
-+							(0, react_jsx_runtime.jsx)("option", { value: "", children: state.phase === "loading" ? "Loading organizations…" : "Choose organization…" }),
++							(0, react_jsx_runtime.jsx)("option", { value: "", children: state.phase === "loading" ? "Loading organizations…" : "Studio organization…" }),
 +							...state.orgs.map((org) => (0, react_jsx_runtime.jsx)("option", { value: String(org.id), children: org.name }, String(org.id)))
 +						]
 +					}),
-+					(0, react_jsx_runtime.jsx)("label", { htmlFor: "aikit-studio-agent", style: { fontSize: "11px", opacity: 0.72 }, children: "New chat agent" }),
-+					(0, react_jsx_runtime.jsx)("select", {
-+						id: "aikit-studio-agent", "aria-label": "Studio agent for new chat",
++					isNewChat ? (0, react_jsx_runtime.jsx)("select", {
++						id: "aikit-studio-agent", "aria-label": "Studio agent for new chat", title: "Studio agent for new chat",
 +						disabled: switching || state.phase !== "ready",
 +						value: selectedAgentKey,
 +						onChange: (event) => {
 +							const key = event.target.value; setSelectedAgentKey(key);
 +							const picked = agents.find((agent) => agent.key === key);
 +							window.__DSH_STUDIO_NEW_CHAT_AGENT__ = picked ? { projectId: picked.projectId, agentId: picked.agentId, agentName: picked.agentName } : null;
-+						}, style: { width: "100%", fontSize: "12px", padding: "4px 6px" },
++						}, style: { flex: 1, minWidth: 0, fontSize: "12px", padding: "3px 4px", height: "28px" },
 +						children: [
 +							(0, react_jsx_runtime.jsx)("option", { value: "", children: agents.length === 0 ? (agentsLoaded ? "No Studio agents found" : "Loading agents…") : "Select Studio agent…" }),
 +							...agents.map((agent) => (0, react_jsx_runtime.jsx)("option", { value: agent.key, children: (agent.isActive ? "" : "(inactive) ") + agent.agentName + " — " + agent.projectTitle }, agent.key))
 +						]
-+					}),
-+					switching ? (0, react_jsx_runtime.jsx)("span", { role: "status", style: { fontSize: "11px", opacity: 0.7 }, children: "Loading Studio projects…" }) : null,
-+					state.error ? (0, react_jsx_runtime.jsxs)("div", { role: "alert", style: { fontSize: "11px", color: "#e07979", display: "flex", flexDirection: "column", gap: "3px" }, children: [(0, react_jsx_runtime.jsx)("span", { children: state.error }), (0, react_jsx_runtime.jsx)("a", { href: "/api/auth/mcp/start", style: { color: "#8eb4ff", textDecoration: "underline" }, children: "Reconnect AI Kit Studio" })] }) : null
++					}) : null,
++					switching ? (0, react_jsx_runtime.jsx)("span", { role: "status", style: { fontSize: "11px", opacity: 0.7, whiteSpace: "nowrap" }, children: "Loading…" }) : null,
++					state.error ? (0, react_jsx_runtime.jsx)("span", { role: "alert", title: state.error, style: { fontSize: "11px", color: "#e07979", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }, children: state.error }) : null
 +				]
 +			});
 +		}
@@ -319,7 +328,7 @@ diff --git a/lib/client.js b/lib/client.js
  			const home = useHostInfo((info) => info.home);
  			const shortcuts = useShortcuts((rows) => rows);
  			const searchShortcut = shortcuts.find((row) => row.id === "session.search");
-@@ -3941,6 +4242,9 @@
+@@ -3941,6 +4251,9 @@
  			return (0, react_jsx_runtime.jsxs)("div", {
  				className: clsx(WorkspaceBrowser_module_css_default.root, !wide && WorkspaceBrowser_module_css_default.rail),
  				children: [
