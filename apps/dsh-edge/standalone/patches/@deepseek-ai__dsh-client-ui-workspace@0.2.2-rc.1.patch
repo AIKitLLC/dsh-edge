@@ -10,7 +10,7 @@ diff --git a/lib/client.js b/lib/client.js
  					},
  					...getTriggerProps(row.blank ? void 0 : {
  						kind: "session",
-@@ -3660,7 +3660,681 @@
+@@ -3660,7 +3660,711 @@
  		* @param props - composed slot props (shell owner share + store + injected actions).
  		* @returns the region element tree.
  		*/
@@ -179,6 +179,7 @@ diff --git a/lib/client.js b/lib/client.js
 +			const [content, setContent] = react.useState("");
 +			const [saved, setSaved] = react.useState("");
 +			const [status, setStatus] = react.useState("Loading browser files…");
++			const [conflict, setConflict] = react.useState(false);
 +			const remoteRef = react.useRef({ exists: false, content: "" });
 +			const getDir = async () => {
 +				if (!navigator.storage || !navigator.storage.getDirectory) throw new Error("OPFS is not available in this browser.");
@@ -203,6 +204,7 @@ diff --git a/lib/client.js b/lib/client.js
 +				try {
 +					const dir = await getDir(); const handle = await dir.getFileHandle(fileName); const text = await (await handle.getFile()).text();
 +					setName(fileName); setContent(text); setSaved(text);
++					setConflict(false);
 +					try { remoteRef.current = await readRemote(fileName); } catch { remoteRef.current = { exists: false, content: "" }; }
 +					setStatus("Opened " + fileName);
 +				} catch (error) { setStatus(error instanceof Error ? error.message : "Could not open browser file."); }
@@ -218,10 +220,10 @@ diff --git a/lib/client.js b/lib/client.js
 +				try {
 +					const dir = await getDir(); const handle = await dir.getFileHandle(name, { create: true }); const writable = await handle.createWritable(); await writable.write(text); await writable.close();
 +					const serverNow = await readRemote(name);
-+					if (serverNow.exists && serverNow.content !== text && serverNow.content !== remoteRef.current.content) { setSaved(text); setStatus("DSH copy changed elsewhere — local saved; review conflict before pushing."); return; }
++					if (serverNow.exists && serverNow.content !== text && serverNow.content !== remoteRef.current.content) { setSaved(text); setConflict(true); setStatus("DSH copy changed elsewhere — local saved; review conflict before pushing."); return; }
 +					const response = await fetch("/api/workspace/file?path=" + encodeURIComponent(mirrorPath(name)), { method: "PUT", credentials: "same-origin", headers: { "content-type": "text/plain; charset=utf-8" }, body: text });
 +					if (!response.ok) throw new Error("DSH mirror save failed (HTTP " + response.status + ").");
-+					remoteRef.current = { exists: true, content: text }; setSaved(text); setStatus("Saved locally + DSH mirror at " + new Date().toLocaleTimeString());
++					remoteRef.current = { exists: true, content: text }; setSaved(text); setConflict(false); setStatus("Saved locally + DSH mirror at " + new Date().toLocaleTimeString());
 +				} catch (error) { setStatus(error instanceof Error ? error.message : "Could not save browser file."); }
 +			};
 +			const pullRemote = async () => {
@@ -229,9 +231,20 @@ diff --git a/lib/client.js b/lib/client.js
 +				try {
 +					const remote = await readRemote(name);
 +					if (!remote.exists) { setStatus("No DSH mirror file yet."); return; }
++					if (conflict || content !== saved || remote.content !== content) { if (!window.confirm("Replace the local browser buffer with the DSH mirror content?")) return; }
 +					const dir = await getDir(); const handle = await dir.getFileHandle(name, { create: true }); const writable = await handle.createWritable(); await writable.write(remote.content); await writable.close();
-+					remoteRef.current = remote; setContent(remote.content); setSaved(remote.content); setStatus("Loaded DSH mirror into browser file.");
++					remoteRef.current = remote; setContent(remote.content); setSaved(remote.content); setConflict(false); setStatus("Loaded DSH mirror into browser file.");
 +				} catch (error) { setStatus(error instanceof Error ? error.message : "Could not pull DSH mirror."); }
++			};
++			const pushLocal = async () => {
++				if (name === "") return;
++				try {
++					const remote = await readRemote(name);
++					if (remote.exists && remote.content !== content && !window.confirm("DSH mirror differs from the browser file. Overwrite the DSH mirror with local content?")) return;
++					const response = await fetch("/api/workspace/file?path=" + encodeURIComponent(mirrorPath(name)), { method: "PUT", credentials: "same-origin", headers: { "content-type": "text/plain; charset=utf-8" }, body: content });
++					if (!response.ok) throw new Error("DSH mirror save failed (HTTP " + response.status + ").");
++					remoteRef.current = { exists: true, content }; setSaved(content); setConflict(false); setStatus("Pushed local content to DSH mirror at " + new Date().toLocaleTimeString());
++				} catch (error) { setStatus(error instanceof Error ? error.message : "Could not push local content."); }
 +			};
 +			react.useEffect(() => { void loadFiles(); }, []);
 +			react.useEffect(() => {
@@ -240,6 +253,22 @@ diff --git a/lib/client.js b/lib/client.js
 +				const timer = window.setTimeout(() => { void persist(content); }, 700);
 +				return () => window.clearTimeout(timer);
 +			}, [content, saved, name]);
++			react.useEffect(() => {
++				if (name === "") return;
++				let cancelled = false;
++				const timer = window.setInterval(async () => {
++					try {
++						const remote = await readRemote(name);
++						if (cancelled || !remote.exists || remote.content === remoteRef.current.content) return;
++						if (conflict) { setStatus("Conflict: DSH mirror changed and local content differs — choose Pull DSH mirror or Push local."); return; }
++						if (content !== saved) { setStatus("DSH mirror changed while local has unsaved edits — resolve before pushing."); return; }
++						const dir = await getDir(); const handle = await dir.getFileHandle(name, { create: true }); const writable = await handle.createWritable(); await writable.write(remote.content); await writable.close();
++						if (cancelled) return;
++						remoteRef.current = remote; setContent(remote.content); setSaved(remote.content); setStatus("Loaded newer DSH mirror at " + new Date().toLocaleTimeString());
++					} catch (error) { if (!cancelled) setStatus(error instanceof Error ? error.message : "Could not check DSH mirror."); }
++				}, 3000);
++				return () => { cancelled = true; window.clearInterval(timer); };
++			}, [name, content, saved, conflict]);
 +			return (0, react_jsx_runtime.jsx)("div", { role: "dialog", "aria-label": "Browser files editor", style: { position: "fixed", inset: 0, zIndex: 2147483000, background: "rgba(0,0,0,0.55)", display: "flex", alignItems: "center", justifyContent: "center" }, onClick: onClose, children: (0, react_jsx_runtime.jsxs)("div", { onClick: (event) => event.stopPropagation(), style: { width: "min(1040px, 94vw)", height: "78vh", display: "flex", flexDirection: "column", background: "#0f172a", color: "#e2e8f0", border: "1px solid #334155", borderRadius: "10px", padding: "14px", font: "12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace" }, children: [
 +				(0, react_jsx_runtime.jsxs)("div", { style: { display: "flex", alignItems: "center", gap: "8px", marginBottom: "8px" }, children: [
 +					(0, react_jsx_runtime.jsx)("strong", { children: "Browser files (OPFS)" }),
@@ -254,7 +283,8 @@ diff --git a/lib/client.js b/lib/client.js
 +						(0, react_jsx_runtime.jsxs)("div", { style: { display: "flex", alignItems: "center", gap: "8px" }, children: [
 +							(0, react_jsx_runtime.jsx)("strong", { children: name === "" ? "No file selected" : name }),
 +							(0, react_jsx_runtime.jsx)("span", { style: { flex: 1 } }),
-+							(0, react_jsx_runtime.jsx)("button", { type: "button", onClick: () => void pullRemote(), disabled: name === "", children: "Pull DSH mirror" })
++							(0, react_jsx_runtime.jsx)("button", { type: "button", onClick: () => void pullRemote(), disabled: name === "", children: "Pull DSH mirror" }),
++							(0, react_jsx_runtime.jsx)("button", { type: "button", onClick: () => void pushLocal(), disabled: name === "", children: "Push local" })
 +						] }),
 +						(0, react_jsx_runtime.jsx)("textarea", { value: content, onChange: (event) => setContent(event.target.value), spellCheck: false, disabled: name === "", style: { flex: 1, width: "100%", whiteSpace: "pre", background: "#0b1220", color: "#e2e8f0", border: "1px solid #334155", borderRadius: "6px", padding: "8px", font: "12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace" } })
 +					] })
@@ -692,7 +722,7 @@ diff --git a/lib/client.js b/lib/client.js
  			const home = useHostInfo((info) => info.home);
  			const shortcuts = useShortcuts((rows) => rows);
  			const searchShortcut = shortcuts.find((row) => row.id === "session.search");
-@@ -3941,6 +4615,10 @@
+@@ -3941,6 +4645,10 @@
  			return (0, react_jsx_runtime.jsxs)("div", {
  				className: clsx(WorkspaceBrowser_module_css_default.root, !wide && WorkspaceBrowser_module_css_default.rail),
  				children: [
