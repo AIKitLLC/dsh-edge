@@ -953,10 +953,38 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
   }
 
   /** Whether a native session belongs to a Studio chat and has its transcript loaded. */
-  async getStudioSessionStatus(sessionId: string): Promise<{ studio: boolean; loaded: boolean }> {
+  async getStudioSessionStatus(sessionId: string): Promise<{ studio: boolean; loaded: boolean; unsupported?: boolean; reason?: string }> {
     const transcripts = await this.ctx.storage.get<Record<string, { studioSessionId: string; loaded?: boolean }>>('dsh-edge:studio-transcript-map') ?? {}
+    const unsupported = await this.ctx.storage.get<Record<string, { reason: string; at: number }>>('dsh-edge:studio-unsupported-sessions') ?? {}
     const link = transcripts[sessionId]
-    return link === undefined ? { studio: false, loaded: false } : { studio: true, loaded: link.loaded === true }
+    const blocked = unsupported[sessionId]
+    if (link === undefined) {
+      if (blocked !== undefined) return { studio: false, loaded: false, unsupported: true, reason: blocked.reason }
+      const chatSessions = await this.ctx.storage.get<Record<string, SessionId>>('dsh-edge:studio-chat-sessions') ?? {}
+      const failed = await this.ctx.storage.get<Record<string, number>>('dsh-edge:studio-transcript-failed') ?? {}
+      for (const [key, candidate] of Object.entries(chatSessions)) {
+        if (candidate === sessionId && failed[key] !== undefined) return { studio: false, loaded: false, unsupported: true, reason: 'studio-thread-unsupported' }
+      }
+      return { studio: false, loaded: false }
+    }
+    return { studio: true, loaded: link.loaded === true }
+  }
+
+  private isStudioChatMissingError(error: unknown): boolean {
+    const message = error instanceof Error ? error.message : ''
+    return /Chat session not found/i.test(message)
+  }
+
+  /** Remove a stale transcript link and remember why this session can no longer use Studio message APIs. */
+  private async dropStudioTranscriptLink(sessionId: string, reason: string): Promise<void> {
+    const transcripts = await this.ctx.storage.get<Record<string, { studioSessionId: string; loaded?: boolean }>>('dsh-edge:studio-transcript-map') ?? {}
+    if (transcripts[sessionId] !== undefined) {
+      delete transcripts[sessionId]
+      await this.ctx.storage.put('dsh-edge:studio-transcript-map', transcripts)
+    }
+    const unsupported = await this.ctx.storage.get<Record<string, { reason: string; at: number }>>('dsh-edge:studio-unsupported-sessions') ?? {}
+    unsupported[sessionId] = { reason, at: Date.now() }
+    await this.ctx.storage.put('dsh-edge:studio-unsupported-sessions', unsupported)
   }
 
   /** Import one 200-chat Studio page into its existing project workspace; safe to retry. */
@@ -1067,7 +1095,7 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     const transcripts = await this.ctx.storage.get<Record<string, { studioSessionId: string; loaded?: boolean }>>('dsh-edge:studio-transcript-map') ?? {}
     const link = transcripts[sessionId]
     if (link === undefined) throw new Error('This session is not linked to an AI Kit Studio chat.')
-    const before = await this.fetchAllStudioMessages(link.studioSessionId)
+    const before = await this.fetchAllStudioMessages(link.studioSessionId, sessionId)
     const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
       tool: 'post_chat_sessions_sessionid_messages',
       arguments: { sessionId: link.studioSessionId, body: { content, idempotencyKey: `dsh-edge-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}` } },
@@ -1088,7 +1116,7 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     if (link === undefined) throw new Error('This session is not linked to an AI Kit Studio chat.')
     const counts = await this.ctx.storage.get<Record<string, number>>('dsh-edge:studio-imported-count') ?? {}
     const count = counts[sessionId]
-    const messages = await this.fetchAllStudioMessages(link.studioSessionId)
+    const messages = await this.fetchAllStudioMessages(link.studioSessionId, sessionId)
     if (count === undefined) {
       counts[sessionId] = messages.length
       await this.ctx.storage.put('dsh-edge:studio-imported-count', counts)
@@ -1113,7 +1141,7 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     const transcripts = await this.ctx.storage.get<Record<string, { studioSessionId: string; loaded?: boolean }>>('dsh-edge:studio-transcript-map') ?? {}
     const link = transcripts[sessionId]
     if (link === undefined) throw new Error('This session is not linked to an AI Kit Studio chat.')
-    return { messages: await this.fetchAllStudioMessages(link.studioSessionId) }
+    return { messages: await this.fetchAllStudioMessages(link.studioSessionId, sessionId) }
   }
 
   /** Edit one Studio chat message (creates a branch on Studio's message tree). */
@@ -2783,29 +2811,34 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     await task
   }
 
-  private async fetchAllStudioMessages(studioSessionId: string): Promise<StudioChatMessage[]> {
-    let messages: StudioChatMessage[] = []
-    let before: string | undefined
-    for (let page = 0; page < 20; page += 1) {
-      const query: Record<string, unknown> = { limit: 100, compact: 'true' }
-      if (before !== undefined) query.before = before
-      const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
-        tool: 'get_chat_sessions_sessionid_messages',
-        arguments: { sessionId: studioSessionId, query },
-      })
-      const parsed = studioChatMessagesFromResult(result)
-      messages = [...parsed.messages, ...messages]
-      if (!parsed.hasMore || parsed.nextBefore === undefined) break
-      before = parsed.nextBefore
+  private async fetchAllStudioMessages(studioSessionId: string, ownerSessionId?: string): Promise<StudioChatMessage[]> {
+    try {
+      let messages: StudioChatMessage[] = []
+      let before: string | undefined
+      for (let page = 0; page < 20; page += 1) {
+        const query: Record<string, unknown> = { limit: 100, compact: 'true' }
+        if (before !== undefined) query.before = before
+        const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
+          tool: 'get_chat_sessions_sessionid_messages',
+          arguments: { sessionId: studioSessionId, query },
+        })
+        const parsed = studioChatMessagesFromResult(result)
+        messages = [...parsed.messages, ...messages]
+        if (!parsed.hasMore || parsed.nextBefore === undefined) break
+        before = parsed.nextBefore
+      }
+      return messages
+    } catch (error) {
+      if (ownerSessionId !== undefined && this.isStudioChatMissingError(error)) await this.dropStudioTranscriptLink(ownerSessionId, 'studio-chat-not-found')
+      throw error
     }
-    return messages
   }
 
   private async hydrateStudioTranscript(sessionId: SessionId): Promise<void> {
     const map = await this.ctx.storage.get<Record<string, { studioSessionId: string; loaded?: boolean }>>('dsh-edge:studio-transcript-map') ?? {}
     const link = map[sessionId]
     if (link === undefined || link.loaded === true) return
-    const messages = await this.fetchAllStudioMessages(link.studioSessionId)
+    const messages = await this.fetchAllStudioMessages(link.studioSessionId, sessionId)
     if (messages.length > 0) await this.sessions.importStudioMessages(sessionId, messages)
     const counts = await this.ctx.storage.get<Record<string, number>>('dsh-edge:studio-imported-count') ?? {}
     counts[sessionId] = messages.length
