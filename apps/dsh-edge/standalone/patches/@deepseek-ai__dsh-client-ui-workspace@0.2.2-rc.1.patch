@@ -10,7 +10,7 @@ diff --git a/lib/client.js b/lib/client.js
  					},
  					...getTriggerProps(row.blank ? void 0 : {
  						kind: "session",
-@@ -3660,7 +3660,711 @@
+@@ -3660,7 +3660,713 @@
  		* @param props - composed slot props (shell owner share + store + injected actions).
  		* @returns the region element tree.
  		*/
@@ -620,6 +620,7 @@ diff --git a/lib/client.js b/lib/client.js
 +			const [sessionId, setSessionId] = react.useState(() => typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("session") : null);
 +			const [isStudio, setIsStudio] = react.useState(false);
 +			const [open, setOpen] = react.useState(false);
++			const [unsupportedReason, setUnsupportedReason] = react.useState("");
 +			const [text, setText] = react.useState("");
 +			const [status, setStatus] = react.useState("");
 +			const [messages, setMessages] = react.useState([]);
@@ -628,9 +629,9 @@ diff --git a/lib/client.js b/lib/client.js
 +				let cancelled = false;
 +				const refresh = () => {
 +					const next = new URLSearchParams(window.location.search).get("session");
-+					setSessionId(next); setOpen(false); setText(""); setStatus(""); setMessages([]); setEditStatus("");
++					setSessionId(next); setOpen(false); setText(""); setStatus(""); setMessages([]); setEditStatus(""); setUnsupportedReason("");
 +					if (next === null || next === "") { setIsStudio(false); return; }
-+					fetch("/api/studio/session-status?sessionId=" + encodeURIComponent(next), { credentials: "same-origin" }).then((response) => response.ok ? response.json() : null).then((payload) => { if (!cancelled) setIsStudio(Boolean(payload && payload.studio)); }).catch(() => { if (!cancelled) setIsStudio(false); });
++					fetch("/api/studio/session-status?sessionId=" + encodeURIComponent(next), { credentials: "same-origin" }).then((response) => response.ok ? response.json() : null).then((payload) => { if (cancelled) return; setIsStudio(Boolean(payload && payload.studio)); setUnsupportedReason(payload && payload.unsupported ? String(payload.reason || "unsupported") : ""); }).catch(() => { if (!cancelled) setIsStudio(false); });
 +				};
 +				refresh();
 +				window.addEventListener("dsh-studio-session-change", refresh);
@@ -647,7 +648,8 @@ diff --git a/lib/client.js b/lib/client.js
 +				}).catch((error) => { if (!cancelled) setEditStatus(error instanceof Error ? error.message : "Could not load Studio messages."); });
 +				return () => { cancelled = true; };
 +			}, [open, sessionId]);
-+			if (!isStudio || sessionId === null) return null;
++			if (!isStudio) return unsupportedReason !== "" && sessionId !== null ? (0, react_jsx_runtime.jsx)("div", { style: { position: "fixed", right: "16px", bottom: "16px", zIndex: 1000, padding: "6px 10px", borderRadius: "8px", background: "#1e293b", border: "1px solid #475569", color: "#cbd5e1", fontSize: "11px" }, children: "Studio chat unsupported: " + unsupportedReason }) : null;
++			if (sessionId === null) return null;
 +			const send = async () => {
 +				if (text.trim() === "") return;
 +				setStatus("Sending…");
@@ -722,7 +724,7 @@ diff --git a/lib/client.js b/lib/client.js
  			const home = useHostInfo((info) => info.home);
  			const shortcuts = useShortcuts((rows) => rows);
  			const searchShortcut = shortcuts.find((row) => row.id === "session.search");
-@@ -3941,6 +4645,10 @@
+@@ -3941,6 +4647,10 @@
  			return (0, react_jsx_runtime.jsxs)("div", {
  				className: clsx(WorkspaceBrowser_module_css_default.root, !wide && WorkspaceBrowser_module_css_default.rail),
  				children: [
