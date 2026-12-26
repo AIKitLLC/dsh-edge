@@ -698,6 +698,26 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     return studioResultJson(result) as Record<string, unknown>
   }
 
+  /** Run a Studio automation immediately for testing. */
+  async testStudioSchedule(id: number): Promise<Record<string, unknown>> {
+    await this.requireStudioConnector()
+    if (!Number.isSafeInteger(id) || id <= 0) throw new Error('Invalid Studio automation id.')
+    const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
+      tool: 'post_schedules_id_test', arguments: { id },
+    })
+    return studioResultJson(result) as Record<string, unknown>
+  }
+
+  /** Read recent run history for a Studio automation. */
+  async listStudioScheduleHistory(id: number): Promise<Record<string, unknown>> {
+    await this.requireStudioConnector()
+    if (!Number.isSafeInteger(id) || id <= 0) throw new Error('Invalid Studio automation id.')
+    const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
+      tool: 'get_schedules_id_history', arguments: { id, query: { limit: 10 } },
+    })
+    return studioResultJson(result) as Record<string, unknown>
+  }
+
   /** Work items (and their thread chat identifiers) for a Studio project. */
   async listStudioWorkItems(projectPublicId: string): Promise<Record<string, unknown>> {
     await this.requireStudioConnector()

@@ -137,6 +137,26 @@ export default {
           return jsonResponse({ error: error instanceof Error ? error.message : 'Could not create Studio automation.' }, 502)
         }
       }
+      if (request.method === 'POST' && url.pathname === '/api/studio/schedules/test') {
+        try {
+          const body = await readJsonObject(request, 32_000)
+          if (typeof body.id !== 'number' || !Number.isSafeInteger(body.id) || body.id <= 0) return jsonResponse({ error: 'A positive automation id is required.' }, 400)
+          const pending = instanceStub.testStudioSchedule(body.id) as Promise<Record<string, unknown>>
+          return jsonResponse(await pending)
+        } catch (error) {
+          return jsonResponse({ error: error instanceof Error ? error.message : 'Could not test Studio automation.' }, 502)
+        }
+      }
+      if (request.method === 'GET' && url.pathname === '/api/studio/schedules/history') {
+        const id = Number(url.searchParams.get('id'))
+        if (!Number.isSafeInteger(id) || id <= 0) return jsonResponse({ error: 'A positive automation id is required.' }, 400)
+        try {
+          const pending = instanceStub.listStudioScheduleHistory(id) as Promise<Record<string, unknown>>
+          return jsonResponse(await pending)
+        } catch (error) {
+          return jsonResponse({ error: error instanceof Error ? error.message : 'Could not load Studio automation history.' }, 502)
+        }
+      }
       if (request.method === 'GET' && url.pathname === '/api/studio/work-items') {
         const project = url.searchParams.get('project')
         if (project === null || project === '') return jsonResponse({ error: 'project is required.' }, 400)
