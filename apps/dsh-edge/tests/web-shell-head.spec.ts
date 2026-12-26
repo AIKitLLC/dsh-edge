@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { runInNewContext } from 'node:vm'
 import {
+  MODELS_ONBOARDING_DECLARATION,
   OWNER_ACCESS_DECLARATION,
   OWNER_HOST_DECLARATION,
   WEB_SHELL_HEAD_SCRIPT,
@@ -14,6 +15,7 @@ interface ShellSandbox {
   fetch: (...args: unknown[]) => Promise<unknown>
   __DSH_TRANSPORT__?: Record<string, unknown>
   __DSH_REMOTE_ACCESS__?: Record<string, unknown>
+  __DSH_MODELS_ONBOARDING__?: Record<string, unknown>
   URL: typeof URL
   Request: typeof Request
   replaced: string[]
@@ -57,6 +59,10 @@ describe('web shell head script', () => {
     expect(runShell().__DSH_REMOTE_ACCESS__).toEqual({ type: 'baseline', owner: true })
   })
 
+  it('opens the workspace before prompting for the DeepSeek API key', () => {
+    expect(runShell().__DSH_MODELS_ONBOARDING__).toEqual({ credentialOnboarding: false })
+  })
+
   it('keeps a transport the embedding shell already declared', () => {
     const fetch = async () => new Response('ok')
     const shell = runShell({ transport: { fetch } })
@@ -76,6 +82,7 @@ describe('web shell head script', () => {
     expect(html.indexOf('<script>')).toBe('<html><head>'.length)
     expect(OWNER_HOST_DECLARATION.test(html)).toBe(true)
     expect(OWNER_ACCESS_DECLARATION.test(html)).toBe(true)
+    expect(MODELS_ONBOARDING_DECLARATION.test(html)).toBe(true)
     const headless: string = injectOwnerSessionGuard('<p>no head</p>')
     expect(headless.startsWith('<script>')).toBe(true)
   })

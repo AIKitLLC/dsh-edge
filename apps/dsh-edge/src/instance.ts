@@ -38,6 +38,8 @@ import { SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
 import { normalizeSessionTitle } from '@deepseek-ai/dsh-session-title'
 import { DurableObject } from 'cloudflare:workers'
 import { OWNER_SESSION_EXPIRY_HEADER } from './auth.ts'
+import type { StudioMcpConnectionInput } from './mcp-login.ts'
+import { studioChatMessagesFromResult, studioChatsFromResult, studioChatSessionRecordsFromResult, studioGitHubTokenFromResult, studioOrganizationsFromResult, studioProjectsFromResult, studioProjectWorkspacePath, studioResultJson, studioSessionIdFromAgentResult, type StudioChatMessage, type StudioChatSessionRecord, type StudioChatSummary, type StudioOrganizationSummary, type StudioProjectSummary } from './studio-directory.ts'
 import { CONTAINER_MAX_CONCURRENT_COMMANDS, ContainerActivity } from './container-activity.ts'
 import { resolveEdgeRuntimeBackends } from './runtime-backends.ts'
 import { LIGHT_SHELL_COMMANDS, routeBashCommand } from './bash-routing.ts'
@@ -467,6 +469,8 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     },
   })
   private readonly apiFetch = (request: Request) => dispatchEdgeApi(this.api, request)
+  private studioChatImportInFlight: Promise<unknown> | undefined
+  private readonly studioTranscriptPromises = new Map<string, Promise<void>>()
 
   constructor(ctx: DurableObjectState, env: EdgeEnv) {
     super(ctx, env)
@@ -474,6 +478,775 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     // HTTP/alarm wakes must also reconnect hibernation-restored Remote carriers.
     // Otherwise an open socket can outlive all its process-local stream pumps.
     this.closeExpiredDownlinks()
+  }
+
+  /** Called only by the MCP login callback after the Studio admin check passed. */
+  async attachStudioMcpConnection(
+    input: StudioMcpConnectionInput,
+  ): Promise<{ status: string; toolCount: number; lastError?: string }> {
+    await this.sessions.saveStudioMcpConnection(input)
+    try {
+      const result = await this.sessions.syncMcpServer(input.serverName)
+      const server = (await this.sessions.getMcpServers()).find(s => s.serverName === input.serverName)
+      return {
+        status: server?.status ?? 'connected',
+        toolCount: server?.toolCount ?? result.toolCount,
+        ...(server?.lastError === undefined ? {} : { lastError: server.lastError }),
+      }
+    } catch (error) {
+      const server = (await this.sessions.getMcpServers()).find(s => s.serverName === input.serverName)
+      return {
+        status: server?.status ?? 'error',
+        toolCount: server?.toolCount ?? 0,
+        lastError: server?.lastError ?? (error instanceof Error ? error.message : 'Studio MCP probe failed'),
+      }
+    }
+  }
+
+  /** List Studio organizations with the organization currently selected for Workspaces. */
+  async listStudioOrganizations(): Promise<{ orgs: StudioOrganizationSummary[]; activeOrgId: number | null }> {
+    await this.requireStudioConnector()
+    const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
+      tool: 'get_organizations', arguments: { query: { limit: 100 } },
+    })
+    const orgs = studioOrganizationsFromResult(result)
+    const activeOrgId = await this.ctx.storage.get<number>('dsh-edge:studio-organization') ?? null
+    const importedOrgId = await this.ctx.storage.get<number>('dsh-edge:studio-chat-import-org') ?? null
+    if (activeOrgId !== null && importedOrgId !== activeOrgId && this.studioChatImportInFlight === undefined) {
+      this.studioChatImportInFlight = this.selectStudioOrganization(activeOrgId)
+        .catch((error: unknown) => console.warn('dsh-edge: automatic Studio chat import failed:', error instanceof Error ? error.message.slice(0, 200) : 'unknown'))
+        .finally(() => { this.studioChatImportInFlight = undefined })
+      this.ctx.waitUntil(this.studioChatImportInFlight)
+    }
+    return { orgs, activeOrgId }
+  }
+
+  /** Replace managed project workspaces with the selected Studio org's projects, ordered by latest activity. */
+  async selectStudioOrganization(organizationId: number): Promise<{ projectCount: number; chatCount: number }> {
+    await this.requireStudioConnector()
+    if (!Number.isSafeInteger(organizationId) || organizationId <= 0) throw new Error('Invalid Studio organization id.')
+    const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
+      tool: 'get_projects', arguments: { query: { organizationId, limit: 200, filter: 'all' } },
+    })
+    const projects = studioProjectsFromResult(result)
+    const registry = await this.sessions.workspaceRegistry()
+    const chatSessions = await this.ctx.storage.get<Record<string, SessionId>>('dsh-edge:studio-chat-sessions') ?? {}
+    const transcripts = await this.ctx.storage.get<Record<string, { studioSessionId: string; loaded?: boolean }>>('dsh-edge:studio-transcript-map') ?? {}
+    const existingSessions = await this.sessions.listApiSessions()
+    const knownSessions = new Set(existingSessions.map(session => session.id))
+    const blankSessions = new Set(existingSessions.filter(session => session.blank).map(session => session.id))
+    const wanted = new Set(projects.map(project => studioProjectWorkspacePath(project.publicId)))
+    for (const entity of registry.list()) {
+      if (entity.path.startsWith('/workspace/studio/') && !wanted.has(entity.path)) await registry.delete(entity.id)
+    }
+    const ts = (value: string | undefined): number => {
+      if (value === undefined) return 0
+      const parsed = Date.parse(value)
+      return Number.isFinite(parsed) ? parsed : 0
+    }
+    type Plan = { project: StudioProjectSummary; chats: StudioChatSummary[]; recordsByAgent: Map<string, StudioChatSessionRecord>; lastActive: number }
+    const plans: Plan[] = []
+    for (const project of projects) {
+      let chats: StudioChatSummary[] = []
+      for (let page = 1; page <= 1; page += 1) { // full multi-page sync must move to a chunked background job
+        let chatResult
+        try {
+          chatResult = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
+            tool: 'get_projects_publicid_chats', arguments: { publicId: project.publicId, query: { limit: 200, page } },
+          })
+        } catch (error) {
+          console.warn(`dsh-edge: Studio chat sessions for project ${project.publicId} page ${page} failed:`, error instanceof Error ? error.message.slice(0, 200) : 'unknown')
+          break
+        }
+        const pageChats = studioChatsFromResult(chatResult)
+        chats.push(...pageChats)
+        if (pageChats.length < 200) break
+      }
+      chats = [...new Map(chats.map(chat => [chat.id, chat])).values()]
+      let records: StudioChatSessionRecord[] = []
+      try {
+        const recordsResult = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
+          tool: 'get_chat_sessions_project_projectid', arguments: { projectId: project.publicId },
+        })
+        records = studioChatSessionRecordsFromResult(recordsResult)
+      } catch (error) {
+        console.warn(`dsh-edge: Studio chat-session records for project ${project.publicId} failed:`, error instanceof Error ? error.message.slice(0, 200) : 'unknown')
+      }
+      const recordsByAgent = new Map<string, StudioChatSessionRecord>()
+      for (const record of records) if (record.agentIdentify !== undefined) recordsByAgent.set(record.agentIdentify, record)
+      let lastActive = ts(project.updatedAt)
+      for (const chat of chats) lastActive = Math.max(lastActive, ts(chat.lastActiveAt), ts(chat.createdAt))
+      for (const record of records) lastActive = Math.max(lastActive, ts(record.updatedAt), ts(record.createdAt))
+      plans.push({ project, chats, recordsByAgent, lastActive })
+    }
+    plans.sort((a, b) => b.lastActive - a.lastActive || a.project.title.localeCompare(b.project.title))
+    const workspaceIds: WorkspaceId[] = []
+    let chatCount = 0
+    for (const plan of plans) {
+      const project = plan.project
+      const path = studioProjectWorkspacePath(project.publicId)
+      const entity = await registry.resolveByPath(path) ?? await registry.create(path)
+      if (entity.title !== project.title) await entity.setTitle(project.title)
+      const orderedChats = plan.chats.map(chat => {
+        const record = chat.agentIdentifier === undefined ? undefined : plan.recordsByAgent.get(chat.agentIdentifier)
+        return {
+          chat, record,
+          activity: Math.max(ts(chat.lastActiveAt), ts(chat.createdAt), ts(record?.updatedAt), ts(record?.createdAt)),
+        }
+      }).sort((a, b) => b.activity - a.activity || a.chat.title.localeCompare(b.chat.title))
+      const orderedSessionIds: SessionId[] = []
+      for (const { chat, record } of orderedChats) {
+        const key = `${project.publicId}:${chat.id}`
+        let sessionId = chatSessions[key]
+        if (sessionId !== undefined && knownSessions.has(sessionId) && blankSessions.has(sessionId)) {
+          await this.sessions.markImportedSession(sessionId)
+          blankSessions.delete(sessionId)
+        }
+        if (sessionId === undefined || !knownSessions.has(sessionId)) {
+          const created = await this.sessions.createSession({ title: chat.title, cwd: path, imported: true })
+          sessionId = created.id
+          chatSessions[key] = sessionId
+          knownSessions.add(sessionId)
+        }
+        if (!entity.sessionIds.includes(sessionId)) await entity.attachSession(sessionId)
+        if (record !== undefined) {
+          const previous = transcripts[sessionId]
+          transcripts[sessionId] = previous?.studioSessionId === record.sessionId
+            ? previous
+            : { studioSessionId: record.sessionId, loaded: false }
+        }
+        orderedSessionIds.push(sessionId)
+        chatCount += 1
+      }
+      const included = new Set(orderedSessionIds)
+      const current = entity.sessionIds.filter(id => included.has(id))
+      if (orderedSessionIds.length > 1
+        && (current.length !== orderedSessionIds.length || current.some((id, index) => id !== orderedSessionIds[index]))) {
+        try {
+          for (const id of orderedSessionIds) await entity.insertSessionBefore(id)
+        } catch (error) {
+          console.warn(`dsh-edge: Studio session ordering for project ${project.publicId} failed:`, error instanceof Error ? error.message.slice(0, 200) : 'unknown')
+        }
+      }
+      workspaceIds.push(entity.id)
+    }
+    for (const id of workspaceIds) await registry.insertBefore(id)
+    await this.ctx.storage.put('dsh-edge:studio-chat-sessions', chatSessions)
+    await this.ctx.storage.put('dsh-edge:studio-transcript-map', transcripts)
+    await this.ctx.storage.put('dsh-edge:studio-organization', organizationId)
+    await this.ctx.storage.put('dsh-edge:studio-chat-import-org', organizationId)
+    return { projectCount: projects.length, chatCount }
+  }
+
+  /** Project information for the organization selected for Workspaces. */
+  async listStudioProjects(): Promise<{ orgId: number | null; projects: StudioProjectSummary[] }> {
+    await this.requireStudioConnector()
+    const orgId = await this.ctx.storage.get<number>('dsh-edge:studio-organization') ?? null
+    if (orgId === null) return { orgId: null, projects: [] }
+    const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
+      tool: 'get_projects', arguments: { query: { organizationId: orgId, limit: 200, filter: 'all' } },
+    })
+    return { orgId, projects: studioProjectsFromResult(result) }
+  }
+
+  /** Every chat session belonging to one Studio project, paged for the browser directory cache. */
+  async listStudioProjectChats(publicId: string): Promise<{ publicId: string; chats: StudioChatSummary[] }> {
+    await this.requireStudioConnector()
+    if (!/^[A-Za-z0-9_-]{1,80}$/u.test(publicId)) throw new Error('Invalid Studio project id.')
+    const chats: StudioChatSummary[] = []
+    for (let page = 1; page <= 30; page += 1) {
+      const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
+        tool: 'get_projects_publicid_chats', arguments: { publicId, query: { limit: 200, page } },
+      })
+      const pageChats = studioChatsFromResult(result)
+      chats.push(...pageChats)
+      if (pageChats.length < 200) break
+    }
+    return { publicId, chats: [...new Map(chats.map(chat => [chat.id, chat])).values()] }
+  }
+
+  /** GitHub repositories linked to a Studio project (read-only Studio integration descriptor). */
+  async listStudioProjectRepositories(publicId: string): Promise<Record<string, unknown>> {
+    await this.requireStudioConnector()
+    if (!/^[A-Za-z0-9_-]{1,80}$/u.test(publicId)) throw new Error('Invalid Studio project id.')
+    const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
+      tool: 'get_projects_publicid_repositories', arguments: { publicId },
+    })
+    const value = studioResultJson(result)
+    return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : { value }
+  }
+
+  /** Studio agents associated with a project, for choosing who answers a new chat. */
+  async listStudioProjectAgents(publicId: string): Promise<Record<string, unknown>> {
+    await this.requireStudioConnector()
+    if (!/^[A-Za-z0-9_-]{1,80}$/u.test(publicId)) throw new Error('Invalid Studio project id.')
+    const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
+      tool: 'get_projects_publicid_agents', arguments: { publicId },
+    })
+    return studioResultJson(result) as Record<string, unknown>
+  }
+
+  /** AI Kit Studio automations (Schedules) visible to the connected Studio account. */
+  async listStudioSchedules(): Promise<Record<string, unknown>> {
+    await this.requireStudioConnector()
+    const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
+      tool: 'get_schedules_list', arguments: { query: { limit: 50, page: 1 } },
+    })
+    return studioResultJson(result) as Record<string, unknown>
+  }
+
+  /** Create a Studio automation with a supported frequency. */
+  async createStudioSchedule(input: {
+    title: string; prompt: string; frequency?: string; executeAt?: string; timeUtc?: string
+    dayOfWeek?: number; dayOfMonth?: number; monthOfYear?: number
+  }): Promise<Record<string, unknown>> {
+    await this.requireStudioConnector()
+    if (input.title.trim() === '' || input.title.length > 255) throw new Error('Automation title must be between 1 and 255 characters.')
+    if (input.prompt.trim() === '' || input.prompt.length > 2_000) throw new Error('Automation prompt must be between 1 and 2000 characters.')
+    const frequency = input.frequency ?? 'once'
+    const allowed = new Set(['once', 'daily', 'weekly', 'monthly', 'yearly', 'every_1h', 'every_2h', 'every_3h', 'every_4h', 'every_6h', 'every_8h', 'every_12h'])
+    if (!allowed.has(frequency)) throw new Error('Unsupported automation frequency.')
+    const body: Record<string, unknown> = { title: input.title, prompt: input.prompt, notify: ['web'], frequency }
+    if (frequency === 'once') {
+      if (input.executeAt === undefined || Number.isNaN(Date.parse(input.executeAt))) throw new Error('executeAt must be a valid datetime.')
+      body.executeAt = input.executeAt
+    } else {
+      if (input.timeUtc === undefined || !/^([01]\d|2[0-3]):[0-5]\d$/u.test(input.timeUtc)) throw new Error('timeUtc must be HH:MM.')
+      body.timeUtc = input.timeUtc
+      if (frequency === 'weekly') {
+        if (!Number.isSafeInteger(input.dayOfWeek) || input.dayOfWeek! < 0 || input.dayOfWeek! > 6) throw new Error('dayOfWeek must be 0..6.')
+        body.dayOfWeek = input.dayOfWeek
+      }
+      if (frequency === 'monthly' || frequency === 'yearly') {
+        if (!Number.isSafeInteger(input.dayOfMonth) || input.dayOfMonth! < 1 || input.dayOfMonth! > 31) throw new Error('dayOfMonth must be 1..31.')
+        body.dayOfMonth = input.dayOfMonth
+      }
+      if (frequency === 'yearly') {
+        if (!Number.isSafeInteger(input.monthOfYear) || input.monthOfYear! < 1 || input.monthOfYear! > 12) throw new Error('monthOfYear must be 1..12.')
+        body.monthOfYear = input.monthOfYear
+      }
+    }
+    const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', { tool: 'post_schedules_create', arguments: { body } })
+    return studioResultJson(result) as Record<string, unknown>
+  }
+
+  /** Update mutable fields of a Studio automation (title/prompt/isActive). */
+  async updateStudioSchedule(id: number, patch: { title?: string; prompt?: string; isActive?: boolean }): Promise<Record<string, unknown>> {
+    await this.requireStudioConnector()
+    if (!Number.isSafeInteger(id) || id <= 0) throw new Error('Invalid Studio automation id.')
+    const body: Record<string, unknown> = {}
+    if (patch.title !== undefined) {
+      if (patch.title.trim() === '' || patch.title.length > 255) throw new Error('Automation title must be between 1 and 255 characters.')
+      body.title = patch.title
+    }
+    if (patch.prompt !== undefined) {
+      if (patch.prompt.trim() === '' || patch.prompt.length > 2_000) throw new Error('Automation prompt must be between 1 and 2000 characters.')
+      body.prompt = patch.prompt
+    }
+    if (patch.isActive !== undefined) body.isActive = patch.isActive
+    if (Object.keys(body).length === 0) throw new Error('No automation fields to update.')
+    if (body.isActive !== undefined) body.reason = 'user_request'
+    const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', { tool: 'put_schedules_id', arguments: { id, body } })
+    if (result.isError === true) return studioResultJson(result) as never
+    try {
+      const value = studioResultJson(result)
+      return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : { ok: true, value }
+    } catch { return { ok: true } }
+  }
+
+  /** Run a Studio automation immediately for testing. */
+  async testStudioSchedule(id: number): Promise<Record<string, unknown>> {
+    await this.requireStudioConnector()
+    if (!Number.isSafeInteger(id) || id <= 0) throw new Error('Invalid Studio automation id.')
+    const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
+      tool: 'post_schedules_id_test', arguments: { id },
+    })
+    return studioResultJson(result) as Record<string, unknown>
+  }
+
+  /** Read recent run history for a Studio automation. */
+  async listStudioScheduleHistory(id: number): Promise<Record<string, unknown>> {
+    await this.requireStudioConnector()
+    if (!Number.isSafeInteger(id) || id <= 0) throw new Error('Invalid Studio automation id.')
+    const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
+      tool: 'get_schedules_id_history', arguments: { id, query: { limit: 10 } },
+    })
+    return studioResultJson(result) as Record<string, unknown>
+  }
+
+  /** Work items (and their thread chat identifiers) for a Studio project. */
+  async listStudioWorkItems(projectPublicId: string): Promise<Record<string, unknown>> {
+    await this.requireStudioConnector()
+    if (!/^[A-Za-z0-9_-]{1,80}$/u.test(projectPublicId)) throw new Error('Invalid Studio project id.')
+    const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
+      tool: 'get_work_items', arguments: { query: { project: projectPublicId, limit: 100, view: 'compact' } },
+    })
+    return studioResultJson(result) as Record<string, unknown>
+  }
+
+  /** Messages of a Studio work item thread chat. */
+  async getStudioWorkItemMessages(id: string): Promise<Record<string, unknown>> {
+    await this.requireStudioConnector()
+    if (!/^[0-9a-fA-F-]{8,64}$/u.test(id)) throw new Error('Invalid Studio work item id.')
+    const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
+      tool: 'get_work_items_id_messages', arguments: { id },
+    })
+    return studioResultJson(result) as Record<string, unknown>
+  }
+
+  /** Search the current Studio MCP operation catalog (used to discover thread message APIs). */
+  async searchStudioOperations(query: string): Promise<Record<string, unknown>> {
+    await this.requireStudioConnector()
+    if (query.trim() === '' || query.length > 200) throw new Error('Search query must be between 1 and 200 characters.')
+    const result = await this.sessions.callMcpTool('aikit-studio', 'studio_search', { query, limit: 20 })
+    return studioResultJson(result) as Record<string, unknown>
+  }
+
+  /** Create a new agent-instance chat in a Studio project. */
+  async createStudioProjectChat(projectPublicId: string, title: string): Promise<Record<string, unknown>> {
+    await this.requireStudioConnector()
+    if (!/^[A-Za-z0-9_-]{1,80}$/u.test(projectPublicId)) throw new Error('Invalid Studio project id.')
+    if (title.trim() === '' || title.length > 200) throw new Error('Chat title must be between 1 and 200 characters.')
+    const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
+      tool: 'post_projects_publicid_chats', arguments: { publicId: projectPublicId, body: { title } },
+    })
+    return studioResultJson(result) as Record<string, unknown>
+  }
+
+  /** Create a Studio chat session and a linked native DSH session in the project's workspace. */
+  async startStudioChat(projectPublicId: string, title: string, personal = false, agentId?: string): Promise<{ sessionId: SessionId; studioSessionId: string }> {
+    await this.requireStudioConnector()
+    if (!/^[A-Za-z0-9_-]{1,80}$/u.test(projectPublicId)) throw new Error('Invalid Studio project id.')
+    if (title.trim() === '' || title.length > 200) throw new Error('Chat title must be between 1 and 200 characters.')
+    const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
+      tool: 'post_chat_sessions', arguments: { body: { title, type: 'chat', ...(personal ? {} : { projectId: projectPublicId }), ...(agentId === undefined || agentId === '' ? {} : { agentId }) } },
+    })
+    const studioSessionId = studioSessionIdFromAgentResult(result)
+    if (studioSessionId === undefined) throw new Error('Studio did not return the new chat session id.')
+    const path = studioProjectWorkspacePath(projectPublicId)
+    const registry = await this.sessions.workspaceRegistry()
+    const entity = await registry.resolveByPath(path) ?? await registry.create(path)
+    const created = await this.sessions.createSession({ title, cwd: path, imported: true })
+    await entity.attachSession(created.id)
+    const transcripts = await this.ctx.storage.get<Record<string, { studioSessionId: string; loaded?: boolean }>>('dsh-edge:studio-transcript-map') ?? {}
+    transcripts[created.id] = { studioSessionId, loaded: false }
+    await this.ctx.storage.put('dsh-edge:studio-transcript-map', transcripts)
+    return { sessionId: created.id, studioSessionId }
+  }
+
+  /** List one folder of a GitHub repo linked to a Studio project (editor repository context). */
+  async listStudioGitHubRepositoryTree(projectPublicId: string, owner: string, repo: string, path: string, ref?: string): Promise<Record<string, unknown>> {
+    await this.requireStudioConnector()
+    if (!/^[A-Za-z0-9_-]{1,80}$/u.test(projectPublicId)) throw new Error('Invalid Studio project id.')
+    if (!/^[A-Za-z0-9_.-]{1,100}$/u.test(owner) || !/^[A-Za-z0-9_.-]{1,100}$/u.test(repo)) throw new Error('Invalid GitHub repository.')
+    const query: Record<string, unknown> = { projectId: projectPublicId }
+    if (path !== '') query.path = path
+    if (ref !== undefined && ref !== '') query.ref = ref
+    const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
+      tool: 'get_integrations_github_repos_owner_repo_tree', arguments: { owner, repo, query },
+    })
+    return studioResultJson(result) as Record<string, unknown>
+  }
+
+  /** Read one file of a GitHub repo linked to a Studio project (editor repository context). */
+  async readStudioGitHubRepositoryFile(projectPublicId: string, owner: string, repo: string, path: string, ref?: string): Promise<Record<string, unknown>> {
+    await this.requireStudioConnector()
+    if (!/^[A-Za-z0-9_-]{1,80}$/u.test(projectPublicId)) throw new Error('Invalid Studio project id.')
+    if (!/^[A-Za-z0-9_.-]{1,100}$/u.test(owner) || !/^[A-Za-z0-9_.-]{1,100}$/u.test(repo)) throw new Error('Invalid GitHub repository.')
+    if (path === '' || path.length > 500) throw new Error('Invalid repository file path.')
+    const query: Record<string, unknown> = { projectId: projectPublicId, path }
+    if (ref !== undefined && ref !== '') query.ref = ref
+    const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
+      tool: 'get_integrations_github_repos_owner_repo_file', arguments: { owner, repo, query },
+    })
+    return studioResultJson(result) as Record<string, unknown>
+  }
+
+  /** List pull requests of a GitHub repo linked to a Studio project. */
+  async listStudioGitHubRepositoryPulls(projectPublicId: string, owner: string, repo: string, state: 'open' | 'closed' | 'all' = 'open'): Promise<Record<string, unknown>> {
+    await this.requireStudioConnector()
+    if (!/^[A-Za-z0-9_-]{1,80}$/u.test(projectPublicId)) throw new Error('Invalid Studio project id.')
+    if (!/^[A-Za-z0-9_.-]{1,100}$/u.test(owner) || !/^[A-Za-z0-9_.-]{1,100}$/u.test(repo)) throw new Error('Invalid GitHub repository.')
+    const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
+      tool: 'get_integrations_github_repos_owner_repo_pulls',
+      arguments: { owner, repo, query: { projectId: projectPublicId, state, page: 1, perPage: 20 } },
+    })
+    return studioResultJson(result) as Record<string, unknown>
+  }
+
+  /** List changed files and diffs of one pull request on a linked GitHub repo. */
+  async listStudioGitHubRepositoryPullFiles(projectPublicId: string, owner: string, repo: string, number: number): Promise<Record<string, unknown>> {
+    await this.requireStudioConnector()
+    if (!/^[A-Za-z0-9_-]{1,80}$/u.test(projectPublicId)) throw new Error('Invalid Studio project id.')
+    if (!/^[A-Za-z0-9_.-]{1,100}$/u.test(owner) || !/^[A-Za-z0-9_.-]{1,100}$/u.test(repo)) throw new Error('Invalid GitHub repository.')
+    if (!Number.isSafeInteger(number) || number <= 0) throw new Error('Invalid pull request number.')
+    const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
+      tool: 'get_integrations_github_repos_owner_repo_pulls_number_files',
+      arguments: { owner, repo, number, query: { projectId: projectPublicId, page: 1, perPage: 30 } },
+    })
+    return studioResultJson(result) as Record<string, unknown>
+  }
+
+  /** Mint a one-repo GitHub App token through Studio; the token stays in Worker memory only. */
+  private async mintStudioGitHubToken(projectPublicId: string, owner: string, repo: string, access: 'read' | 'write'): Promise<string> {
+    const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
+      tool: 'post_integrations_github_repos_owner_repo_token',
+      arguments: { owner, repo, query: { projectId: projectPublicId }, body: { access } },
+    })
+    const token = studioGitHubTokenFromResult(result)
+    if (token === undefined) throw new Error('Studio did not return a GitHub repository token.')
+    return token
+  }
+
+  /** Verify the Studio GitHub read token path without exposing the token to the browser. */
+  async probeStudioGitHubReadAccess(projectPublicId: string, owner: string, repo: string): Promise<{ ok: boolean; status: number; defaultBranch?: string }> {
+    await this.requireStudioConnector()
+    if (!/^[A-Za-z0-9_-]{1,80}$/u.test(projectPublicId)) throw new Error('Invalid Studio project id.')
+    if (!/^[A-Za-z0-9_.-]{1,100}$/u.test(owner) || !/^[A-Za-z0-9_.-]{1,100}$/u.test(repo)) throw new Error('Invalid GitHub repository.')
+    const token = await this.mintStudioGitHubToken(projectPublicId, owner, repo, 'read')
+    const response = await fetch(`https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`, {
+      headers: {
+        authorization: `Bearer ${token}`,
+        accept: 'application/vnd.github+json',
+        'x-github-api-version': '2022-11-28',
+        'user-agent': 'dsh-edge-studio',
+      },
+    })
+    const payload = await response.json().catch(() => ({})) as { default_branch?: unknown }
+    return {
+      ok: response.ok,
+      status: response.status,
+      ...(typeof payload.default_branch === 'string' ? { defaultBranch: payload.default_branch } : {}),
+    }
+  }
+
+  /** Commit one edited file to a fresh branch of a linked repo and open a pull request. */
+  async createStudioGitHubPullRequest(input: {
+    projectPublicId: string; owner: string; repo: string; path: string; content: string; title: string; body?: string
+  }): Promise<{ number: number; url: string; branch: string }> {
+    await this.requireStudioConnector()
+    if (!/^[A-Za-z0-9_-]{1,80}$/u.test(input.projectPublicId)) throw new Error('Invalid Studio project id.')
+    if (!/^[A-Za-z0-9_.-]{1,100}$/u.test(input.owner) || !/^[A-Za-z0-9_.-]{1,100}$/u.test(input.repo)) throw new Error('Invalid GitHub repository.')
+    if (input.path === '' || input.path.length > 500) throw new Error('Invalid repository file path.')
+    if (input.title.trim() === '' || input.title.length > 256) throw new Error('Pull request title is required (max 256 characters).')
+    if (input.body !== undefined && input.body.length > 5_000) throw new Error('Pull request description is too long.')
+    if (input.content.length > 1_000_000) throw new Error('Edited file is too large to commit from the browser.')
+    const token = await this.mintStudioGitHubToken(input.projectPublicId, input.owner, input.repo, 'write')
+    const api = async (path: string, init?: RequestInit): Promise<{ status: number; payload: Record<string, unknown> }> => {
+      const response = await fetch(`https://api.github.com/repos/${encodeURIComponent(input.owner)}/${encodeURIComponent(input.repo)}${path}`, {
+        ...init,
+        headers: {
+          authorization: `Bearer ${token}`,
+          accept: 'application/vnd.github+json',
+          'x-github-api-version': '2022-11-28',
+          'user-agent': 'dsh-edge-studio',
+          ...(init?.body === undefined ? {} : { 'content-type': 'application/json' }),
+          ...(init?.headers as Record<string, string> | undefined),
+        },
+      })
+      const payload = await response.json().catch(() => ({})) as Record<string, unknown>
+      if (!response.ok) {
+        const message = typeof payload.message === 'string' ? payload.message.slice(0, 200) : `GitHub API returned HTTP ${response.status}.`
+        throw new Error(message)
+      }
+      return { status: response.status, payload }
+    }
+    const repoInfo = await api('')
+    const defaultBranch = repoInfo.payload.default_branch
+    if (typeof defaultBranch !== 'string' || defaultBranch === '') throw new Error('GitHub repository has no default branch.')
+    const branch = `dsh-cloud/edit-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+    const encodeRef = (ref: string): string => ref.split('/').map(encodeURIComponent).join('/')
+    const baseRef = await api(`/git/ref/heads/${encodeRef(defaultBranch)}`)
+    const baseObject = baseRef.payload.object as { sha?: unknown } | undefined
+    if (typeof baseObject?.sha !== 'string') throw new Error('Could not read the default branch commit.')
+    await api('/git/refs', { method: 'POST', body: JSON.stringify({ ref: `refs/heads/${branch}`, sha: baseObject.sha }) })
+    const encodedPath = input.path.split('/').map(encodeURIComponent).join('/')
+    let existingSha: string | undefined
+    const existingResponse = await fetch(`https://api.github.com/repos/${encodeURIComponent(input.owner)}/${encodeURIComponent(input.repo)}/contents/${encodedPath}?ref=${encodeURIComponent(branch)}`, {
+      headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28', 'user-agent': 'dsh-edge-studio' },
+    })
+    if (existingResponse.ok) {
+      const existing = await existingResponse.json().catch(() => ({})) as { sha?: unknown }
+      if (typeof existing.sha === 'string') existingSha = existing.sha
+    } else if (existingResponse.status !== 404) {
+      throw new Error(`Could not inspect the target file on GitHub (HTTP ${existingResponse.status}).`)
+    }
+    const bytes = new TextEncoder().encode(input.content)
+    let binary = ''
+    for (let offset = 0; offset < bytes.length; offset += 0x8000) binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000))
+    const encodedContent = btoa(binary)
+    await api(`/contents/${encodedPath}`, {
+      method: 'PUT',
+      body: JSON.stringify({
+        message: input.title, content: encodedContent, branch, ...(existingSha === undefined ? {} : { sha: existingSha }),
+      }),
+    })
+    const pull = await api('/pulls', {
+      method: 'POST',
+      body: JSON.stringify({ title: input.title, head: branch, base: defaultBranch, body: input.body ?? '' }),
+    })
+    const number = pull.payload.number
+    const url = pull.payload.html_url
+    if (typeof number !== 'number' || typeof url !== 'string') throw new Error('GitHub did not return the created pull request.')
+    return { number, url, branch }
+  }
+
+  /** Close a pull request and delete its head branch created by the GitHub PR flow. */
+  async closeStudioGitHubPullRequest(projectPublicId: string, owner: string, repo: string, number: number, branch: string): Promise<{ closed: boolean; branchDeleted: boolean }> {
+    await this.requireStudioConnector()
+    if (!/^[A-Za-z0-9_-]{1,80}$/u.test(projectPublicId)) throw new Error('Invalid Studio project id.')
+    if (!/^[A-Za-z0-9_.-]{1,100}$/u.test(owner) || !/^[A-Za-z0-9_.-]{1,100}$/u.test(repo)) throw new Error('Invalid GitHub repository.')
+    if (!Number.isSafeInteger(number) || number <= 0) throw new Error('Invalid pull request number.')
+    if (!/^dsh-cloud\/[A-Za-z0-9_.-]{1,100}$/u.test(branch)) throw new Error('Only DSH Cloud branches can be cleaned up by this endpoint.')
+    const token = await this.mintStudioGitHubToken(projectPublicId, owner, repo, 'write')
+    const headers = { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28', 'user-agent': 'dsh-edge-studio', 'content-type': 'application/json' }
+    const closeResponse = await fetch(`https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${number}`, { method: 'PATCH', headers, body: JSON.stringify({ state: 'closed' }) })
+    if (!closeResponse.ok) throw new Error(`Could not close pull request (HTTP ${closeResponse.status}).`)
+    const ref = branch.split('/').map(encodeURIComponent).join('/')
+    const deleteResponse = await fetch(`https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/refs/heads/${ref}`, { method: 'DELETE', headers })
+    if (deleteResponse.status !== 204 && deleteResponse.status !== 404 && !deleteResponse.ok) throw new Error(`Could not delete branch (HTTP ${deleteResponse.status}).`)
+    return { closed: true, branchDeleted: deleteResponse.status === 204 || deleteResponse.ok }
+  }
+
+  /** Whether a native session belongs to a Studio chat and has its transcript loaded. */
+  async getStudioSessionStatus(sessionId: string): Promise<{ studio: boolean; loaded: boolean; unsupported?: boolean; reason?: string }> {
+    const transcripts = await this.ctx.storage.get<Record<string, { studioSessionId: string; loaded?: boolean }>>('dsh-edge:studio-transcript-map') ?? {}
+    const unsupported = await this.ctx.storage.get<Record<string, { reason: string; at: number }>>('dsh-edge:studio-unsupported-sessions') ?? {}
+    const link = transcripts[sessionId]
+    const blocked = unsupported[sessionId]
+    if (link === undefined) {
+      if (blocked !== undefined) return { studio: false, loaded: false, unsupported: true, reason: blocked.reason }
+      const chatSessions = await this.ctx.storage.get<Record<string, SessionId>>('dsh-edge:studio-chat-sessions') ?? {}
+      const failed = await this.ctx.storage.get<Record<string, number>>('dsh-edge:studio-transcript-failed') ?? {}
+      for (const [key, candidate] of Object.entries(chatSessions)) {
+        if (candidate === sessionId && failed[key] !== undefined) return { studio: false, loaded: false, unsupported: true, reason: 'studio-thread-unsupported' }
+      }
+      return { studio: false, loaded: false }
+    }
+    return { studio: true, loaded: link.loaded === true }
+  }
+
+  private isStudioChatMissingError(error: unknown): boolean {
+    const message = error instanceof Error ? error.message : ''
+    return /Chat session not found/i.test(message)
+  }
+
+  /** Archive a test/broken Studio-linked session on both Studio and DSH. */
+  async archiveStudioSession(sessionId: string): Promise<{ studioArchived: boolean; dshArchived: boolean }> {
+    const transcripts = await this.ctx.storage.get<Record<string, { studioSessionId: string; loaded?: boolean }>>('dsh-edge:studio-transcript-map') ?? {}
+    const link = transcripts[sessionId]
+    let studioArchived = false
+    if (link !== undefined) {
+      const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
+        tool: 'put_chat_sessions_sessionid_archive', arguments: { sessionId: link.studioSessionId },
+      })
+      if (result.isError === true) return studioResultJson(result) as never
+      studioArchived = true
+      delete transcripts[sessionId]
+      await this.ctx.storage.put('dsh-edge:studio-transcript-map', transcripts)
+    }
+    await this.archiveSession(SessionId(sessionId))
+    return { studioArchived, dshArchived: true }
+  }
+
+  /** Remove a stale transcript link and remember why this session can no longer use Studio message APIs. */
+  private async dropStudioTranscriptLink(sessionId: string, reason: string): Promise<void> {
+    const transcripts = await this.ctx.storage.get<Record<string, { studioSessionId: string; loaded?: boolean }>>('dsh-edge:studio-transcript-map') ?? {}
+    if (transcripts[sessionId] !== undefined) {
+      delete transcripts[sessionId]
+      await this.ctx.storage.put('dsh-edge:studio-transcript-map', transcripts)
+    }
+    const unsupported = await this.ctx.storage.get<Record<string, { reason: string; at: number }>>('dsh-edge:studio-unsupported-sessions') ?? {}
+    unsupported[sessionId] = { reason, at: Date.now() }
+    await this.ctx.storage.put('dsh-edge:studio-unsupported-sessions', unsupported)
+  }
+
+  /** Import one 200-chat Studio page into its existing project workspace; safe to retry. */
+  async syncStudioChatPage(projectPublicId: string, page: number, resolveLimit = 12): Promise<{ chats: number; created: number; records: number; resolved: number; pending: number }> {
+    await this.requireStudioConnector()
+    if (!/^[A-Za-z0-9_-]{1,80}$/u.test(projectPublicId)) throw new Error('Invalid Studio project id.')
+    if (!Number.isSafeInteger(page) || page < 1 || page > 30) throw new Error('Invalid Studio chat page.')
+    const path = studioProjectWorkspacePath(projectPublicId)
+    const registry = await this.sessions.workspaceRegistry()
+    const entity = await registry.resolveByPath(path)
+    if (entity === undefined) throw new Error('Project workspace is not synced; select the organization again.')
+    const pageResult = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
+      tool: 'get_projects_publicid_chats', arguments: { publicId: projectPublicId, query: { limit: 200, page } },
+    })
+    const chats = studioChatsFromResult(pageResult)
+    if (chats.length === 0) return { chats: 0, created: 0, records: 0, resolved: 0, pending: 0 }
+    let records: StudioChatSessionRecord[] = []
+    try {
+      const recordsResult = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
+        tool: 'get_chat_sessions_project_projectid', arguments: { projectId: projectPublicId },
+      })
+      records = studioChatSessionRecordsFromResult(recordsResult)
+    } catch (error) {
+      console.warn(`dsh-edge: Studio chat-session records for project ${projectPublicId} failed:`, error instanceof Error ? error.message.slice(0, 200) : 'unknown')
+    }
+    const recordsByAgent = new Map<string, StudioChatSessionRecord>()
+    for (const record of records) if (record.agentIdentify !== undefined) recordsByAgent.set(record.agentIdentify, record)
+    const chatSessions = await this.ctx.storage.get<Record<string, SessionId>>('dsh-edge:studio-chat-sessions') ?? {}
+    const transcripts = await this.ctx.storage.get<Record<string, { studioSessionId: string; loaded?: boolean }>>('dsh-edge:studio-transcript-map') ?? {}
+    const failedLookups = await this.ctx.storage.get<Record<string, number>>('dsh-edge:studio-transcript-failed') ?? {}
+    let created = 0
+    for (const chat of chats) {
+      const key = `${projectPublicId}:${chat.id}`
+      let sessionId = chatSessions[key]
+      if (sessionId === undefined) {
+        const record = chat.agentIdentifier === undefined ? undefined : recordsByAgent.get(chat.agentIdentifier)
+        const made = await this.sessions.createSession({
+          title: record?.title ?? chat.title, cwd: path, imported: true,
+        })
+        sessionId = made.id
+        chatSessions[key] = sessionId
+        created += 1
+        if (record !== undefined) transcripts[sessionId] = { studioSessionId: record.sessionId, loaded: false }
+      }
+      if (!entity.sessionIds.includes(sessionId)) await entity.attachSession(sessionId)
+    }
+    const unmapped = chats.filter(chat => {
+      const sessionId = chatSessions[`${projectPublicId}:${chat.id}`]
+      return sessionId !== undefined && transcripts[sessionId] === undefined
+        && chat.agentIdentifier !== undefined && failedLookups[`${projectPublicId}:${chat.id}`] === undefined
+    })
+    let resolved = 0
+    let failedNow = 0
+    const batch = unmapped.slice(0, Math.max(0, Math.min(30, resolveLimit)))
+    await Promise.all(batch.map(async chat => {
+      try {
+        const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
+          tool: 'get_chat_sessions_by_agent_agentidentifier', arguments: { agentIdentifier: chat.agentIdentifier },
+        })
+        const studioSessionId = studioSessionIdFromAgentResult(result)
+        const sessionId = chatSessions[`${projectPublicId}:${chat.id}`]
+        if (studioSessionId !== undefined && sessionId !== undefined) {
+          transcripts[sessionId] = { studioSessionId, loaded: false }
+          resolved += 1
+        } else {
+          failedLookups[`${projectPublicId}:${chat.id}`] = Date.now()
+          failedNow += 1
+        }
+      } catch (error) {
+        console.warn(`dsh-edge: Studio transcript lookup for ${projectPublicId}:${chat.id} failed:`, error instanceof Error ? error.message.slice(0, 200) : 'unknown')
+        failedLookups[`${projectPublicId}:${chat.id}`] = Date.now()
+        failedNow += 1
+      }
+    }))
+    await this.ctx.storage.put('dsh-edge:studio-chat-sessions', chatSessions)
+    await this.ctx.storage.put('dsh-edge:studio-transcript-map', transcripts)
+    if (failedNow > 0) await this.ctx.storage.put('dsh-edge:studio-transcript-failed', failedLookups)
+    return { chats: chats.length, created, records: records.length, resolved, pending: Math.max(0, unmapped.length - resolved - failedNow) }
+  }
+
+  /** Resolve the real Studio chat-session id for an agent-instance chat identifier. */
+  async resolveStudioAgentSession(agentIdentifier: string): Promise<{ sessionId: string | null }> {
+    await this.requireStudioConnector()
+    if (agentIdentifier === '' || agentIdentifier.length > 200) throw new Error('Invalid Studio agent identifier.')
+    const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
+      tool: 'get_chat_sessions_by_agent_agentidentifier', arguments: { agentIdentifier },
+    })
+    return { sessionId: studioSessionIdFromAgentResult(result) ?? null }
+  }
+
+  /** Native Studio-backed sessions whose message details have not been imported yet. */
+  async listUnloadedStudioSessions(): Promise<string[]> {
+    const transcripts = await this.ctx.storage.get<Record<string, { studioSessionId: string; loaded?: boolean }>>('dsh-edge:studio-transcript-map') ?? {}
+    return Object.entries(transcripts).flatMap(([sessionId, link]) => link.loaded === true ? [] : [sessionId])
+  }
+
+  /** Hydrate one Studio session; safe to call repeatedly while the browser drains the queue. */
+  async hydrateStudioSession(sessionId: string): Promise<{ loaded: boolean }> {
+    await this.ensureStudioTranscript(SessionId(sessionId))
+    const transcripts = await this.ctx.storage.get<Record<string, { studioSessionId: string; loaded?: boolean }>>('dsh-edge:studio-transcript-map') ?? {}
+    return { loaded: transcripts[sessionId]?.loaded === true }
+  }
+
+  /** Send a user message to the Studio-backed chat for this DSH session. */
+  async sendStudioChatMessage(sessionId: string, content: string): Promise<Record<string, unknown>> {
+    await this.requireStudioConnector()
+    if (content.trim() === '' || content.length > 8_000) throw new Error('Message must be between 1 and 8000 characters.')
+    const transcripts = await this.ctx.storage.get<Record<string, { studioSessionId: string; loaded?: boolean }>>('dsh-edge:studio-transcript-map') ?? {}
+    const link = transcripts[sessionId]
+    if (link === undefined) throw new Error('This session is not linked to an AI Kit Studio chat.')
+    const before = await this.fetchAllStudioMessages(link.studioSessionId, sessionId)
+    const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
+      tool: 'post_chat_sessions_sessionid_messages',
+      arguments: { sessionId: link.studioSessionId, body: { content, idempotencyKey: `dsh-edge-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}` } },
+    })
+    const resultJson = studioResultJson(result) as Record<string, unknown>
+    const counts = await this.ctx.storage.get<Record<string, number>>('dsh-edge:studio-imported-count') ?? {}
+    counts[sessionId] = before.length + 1
+    await this.ctx.storage.put('dsh-edge:studio-imported-count', counts)
+    await this.sessions.importStudioMessages(SessionId(sessionId), [{ role: 'user', content }])
+    return resultJson
+  }
+
+  /** Append any Studio messages produced after the last native import. */
+  async syncStudioChatReply(sessionId: string): Promise<{ synced: number; total: number; pending: boolean }> {
+    await this.requireStudioConnector()
+    const transcripts = await this.ctx.storage.get<Record<string, { studioSessionId: string; loaded?: boolean }>>('dsh-edge:studio-transcript-map') ?? {}
+    const link = transcripts[sessionId]
+    if (link === undefined) throw new Error('This session is not linked to an AI Kit Studio chat.')
+    const counts = await this.ctx.storage.get<Record<string, number>>('dsh-edge:studio-imported-count') ?? {}
+    const count = counts[sessionId]
+    const messages = await this.fetchAllStudioMessages(link.studioSessionId, sessionId)
+    if (count === undefined) {
+      counts[sessionId] = messages.length
+      await this.ctx.storage.put('dsh-edge:studio-imported-count', counts)
+      return { synced: 0, total: messages.length, pending: true }
+    }
+    if (messages.length < count) {
+      counts[sessionId] = messages.length
+      await this.ctx.storage.put('dsh-edge:studio-imported-count', counts)
+      return { synced: 0, total: messages.length, pending: true }
+    }
+    if (messages.length === count) return { synced: 0, total: messages.length, pending: true }
+    const fresh = messages.slice(count).filter(message => message.role === 'user' || message.role === 'assistant')
+    if (fresh.length > 0) await this.sessions.importStudioMessages(SessionId(sessionId), fresh)
+    counts[sessionId] = messages.length
+    await this.ctx.storage.put('dsh-edge:studio-imported-count', counts)
+    return { synced: fresh.length, total: messages.length, pending: false }
+  }
+
+  /** List current Studio messages (with ids) for the linked session's edit UI. */
+  async listStudioChatMessages(sessionId: string): Promise<{ messages: StudioChatMessage[] }> {
+    await this.requireStudioConnector()
+    const transcripts = await this.ctx.storage.get<Record<string, { studioSessionId: string; loaded?: boolean }>>('dsh-edge:studio-transcript-map') ?? {}
+    const link = transcripts[sessionId]
+    if (link === undefined) throw new Error('This session is not linked to an AI Kit Studio chat.')
+    return { messages: await this.fetchAllStudioMessages(link.studioSessionId, sessionId) }
+  }
+
+  /** Edit one Studio chat message (creates a branch on Studio's message tree). */
+  async editStudioChatMessage(sessionId: string, messageId: string, newContent: string, mode: 'branch' | 'replace' = 'branch'): Promise<Record<string, unknown>> {
+    await this.requireStudioConnector()
+    if (messageId.trim() === '' || messageId.length > 260) throw new Error('A valid Studio message id is required.')
+    if (newContent.trim() === '' || newContent.length > 8_000) throw new Error('Edited message must be between 1 and 8000 characters.')
+    const transcripts = await this.ctx.storage.get<Record<string, { studioSessionId: string; loaded?: boolean }>>('dsh-edge:studio-transcript-map') ?? {}
+    const link = transcripts[sessionId]
+    if (link === undefined) throw new Error('This session is not linked to an AI Kit Studio chat.')
+    const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
+      tool: 'post_chat_sessions_sessionid_edit_message',
+      arguments: { sessionId: link.studioSessionId, body: { editedMessageId: messageId, newContent, mode } },
+    })
+    if (result.isError === true) return studioResultJson(result) as never
+    try {
+      const value = studioResultJson(result)
+      return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : { ok: true, value }
+    } catch { return { ok: true } }
+  }
+
+  private async requireStudioConnector(): Promise<void> {
+    const server = (await this.sessions.getMcpServers()).find(entry => entry.serverName === 'aikit-studio')
+    if (server === undefined) {
+      throw new Error('AI Kit Studio is not connected. Choose Reconnect AI Kit Studio to sign in again.')
+    }
+    if (server.status !== 'connected') {
+      throw new Error(server.lastError === undefined
+        ? 'AI Kit Studio connector is not connected. Choose Reconnect AI Kit Studio.'
+        : `AI Kit Studio connector error: ${server.lastError}`)
+    }
   }
 
   /** Serve session routes forwarded by the entry Worker. */
@@ -1032,6 +1805,30 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     abort: AbortController,
   ): Promise<void> {
     try {
+      if (endpoint === 'session/follow' && typeof payload === 'object' && payload !== null) {
+        const request = (payload as {
+          args?: {
+            request?: {
+              address?: { sessionId?: unknown }
+              maxMessages?: unknown
+              turnWindow?: { minMessages?: unknown; minTurns?: unknown }
+            }
+          }
+        }).args?.request
+        const sessionId = request?.address?.sessionId
+        if (typeof sessionId === 'string') await this.ensureStudioTranscript(SessionId(sessionId))
+        // Adapt dsh-light-guard's display-window technique: cap the first frame's
+        // message history and the turn-window minimum without touching durable logs.
+        // Older messages stay available through the normal paging path.
+        if (request !== undefined) {
+          if (typeof request.maxMessages === 'number' && request.maxMessages > 120) request.maxMessages = 120
+          const turnWindow = request.turnWindow
+          if (turnWindow !== undefined && typeof turnWindow === 'object') {
+            if (typeof turnWindow.minMessages === 'number' && turnWindow.minMessages > 30) turnWindow.minMessages = 30
+            if (typeof turnWindow.minTurns === 'number' && turnWindow.minTurns > 1) turnWindow.minTurns = 1
+          }
+        }
+      }
       // No mounted Remote endpoint declares client-to-host items; the owner Peer owns the stream.
       let source = await gateway.wireStream.open(endpoint, payload, emptyUplink(), peer, abort.signal)
       if (endpoint === 'workspaceFiles/changes') {
@@ -2033,6 +2830,7 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
   }
 
   private async replayEvents(request: Request, url: URL, sessionId: SessionId): Promise<Response> {
+    await this.ensureStudioTranscript(sessionId)
     const after = resolveAfterSequence(request, url)
     const limit = resolveReplayLimit(url)
     const page = await this.sessions.readEventPage(
@@ -2072,6 +2870,59 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     return new Response(stream, {
       headers,
     })
+  }
+
+  /** Load a Studio chat's message pages only when that native session is opened. */
+  private async ensureStudioTranscript(sessionId: SessionId): Promise<void> {
+    const existing = this.studioTranscriptPromises.get(sessionId)
+    if (existing !== undefined) return await existing
+    const task = this.hydrateStudioTranscript(sessionId)
+      .catch((error: unknown) => {
+        console.warn('dsh-edge: Studio transcript import failed:', error instanceof Error ? error.message.slice(0, 200) : 'unknown')
+      })
+      .finally(() => { this.studioTranscriptPromises.delete(sessionId) })
+    this.studioTranscriptPromises.set(sessionId, task)
+    await task
+  }
+
+  private async fetchAllStudioMessages(studioSessionId: string, ownerSessionId?: string): Promise<StudioChatMessage[]> {
+    try {
+      let messages: StudioChatMessage[] = []
+      let before: string | undefined
+      for (let page = 0; page < 20; page += 1) {
+        const query: Record<string, unknown> = { limit: 100, compact: 'true' }
+        if (before !== undefined) query.before = before
+        const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
+          tool: 'get_chat_sessions_sessionid_messages',
+          arguments: { sessionId: studioSessionId, query },
+        })
+        const parsed = studioChatMessagesFromResult(result)
+        messages = [...parsed.messages, ...messages]
+        if (!parsed.hasMore || parsed.nextBefore === undefined) break
+        before = parsed.nextBefore
+      }
+      return messages
+    } catch (error) {
+      if (ownerSessionId !== undefined && this.isStudioChatMissingError(error)) await this.dropStudioTranscriptLink(ownerSessionId, 'studio-chat-not-found')
+      throw error
+    }
+  }
+
+  private async hydrateStudioTranscript(sessionId: SessionId): Promise<void> {
+    const map = await this.ctx.storage.get<Record<string, { studioSessionId: string; loaded?: boolean }>>('dsh-edge:studio-transcript-map') ?? {}
+    const link = map[sessionId]
+    if (link === undefined || link.loaded === true) return
+    const messages = await this.fetchAllStudioMessages(link.studioSessionId, sessionId)
+    if (messages.length > 0) await this.sessions.importStudioMessages(sessionId, messages)
+    const counts = await this.ctx.storage.get<Record<string, number>>('dsh-edge:studio-imported-count') ?? {}
+    counts[sessionId] = messages.length
+    await this.ctx.storage.put('dsh-edge:studio-imported-count', counts)
+    const fresh = await this.ctx.storage.get<Record<string, { studioSessionId: string; loaded?: boolean }>>('dsh-edge:studio-transcript-map') ?? {}
+    const entry = fresh[sessionId]
+    if (entry !== undefined && entry.studioSessionId === link.studioSessionId) {
+      fresh[sessionId] = { ...entry, loaded: true }
+      await this.ctx.storage.put('dsh-edge:studio-transcript-map', fresh)
+    }
   }
 
   private async startTurn(request: Request, sessionId: SessionId): Promise<Response> {
@@ -2121,6 +2972,15 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     if (messageTextByteLength(input.content.filter((part): part is Extract<ContentBlock, { type: 'text' }> => part.type === 'text')) > MAX_MESSAGE_TEXT_BYTES) {
       throw new EdgeHttpError(413, 'Prompt exceeds the message limit.')
     }
+    const studioTranscripts = await this.ctx.storage.get<Record<string, { studioSessionId: string; loaded?: boolean }>>('dsh-edge:studio-transcript-map') ?? {}
+    if (studioTranscripts[input.sessionId] !== undefined) {
+      const text = input.content.filter((part): part is Extract<ContentBlock, { type: 'text' }> => part.type === 'text').map(part => part.text).join('\n')
+      if (text.trim() !== '') {
+        await this.sendStudioChatMessage(input.sessionId, text)
+        this.ctx.waitUntil(this.waitForStudioReply(input.sessionId))
+        return
+      }
+    }
     if (input.mode === 'steer') {
       const key = JSON.stringify([input.sessionId, input.rpcId])
       const digest = input.contentDigest ?? JSON.stringify([input.content, input.clientTimeZone])
@@ -2144,6 +3004,19 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     }
     await this.enqueueMain(input.sessionId, input.content, input.rpcId, input.clientTimeZone, input.contentDigest)
     this.kickMain()
+  }
+
+  /** Keep a Studio-linked chat alive after a native prompt without needing a local LLM key. */
+  private async waitForStudioReply(sessionId: SessionId): Promise<void> {
+    for (let attempt = 0; attempt < 80; attempt += 1) {
+      await new Promise(resolve => setTimeout(resolve, 1500))
+      try {
+        const result = await this.syncStudioChatReply(sessionId)
+        if (result.synced > 0) return
+      } catch {
+        return
+      }
+    }
   }
 
   private async updateQueue(

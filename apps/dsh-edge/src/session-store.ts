@@ -2,6 +2,7 @@
 
 import { MarkdownCopyBudget } from './edge-markdown-copy.ts'
 import { EdgeToolResults } from './edge-tool-results.ts'
+import type { StudioMcpConnectionInput } from './mcp-login.ts'
 
 import { EdgeSchedule } from './schedule-store.ts'
 import { Context, Service as CordisService } from '@deepseek-ai/cordis'
@@ -24,7 +25,7 @@ import type {
   ImageAttachmentRef,
 } from '@deepseek-ai/dsh-attachment'
 import { credentialRef, type CredentialInfo } from '@deepseek-ai/dsh-credentials'
-import LlmRuntime, { ReasoningEffortId, createUserMessage } from '@deepseek-ai/dsh-llm'
+import LlmRuntime, { ReasoningEffortId, createAssistantMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm/types'
 import MessageFeedbackService from '@deepseek-ai/dsh-message-feedback'
 import {
@@ -789,6 +790,17 @@ export class EdgeSessionStore {
     if (mcpSummary !== undefined) {
       this.context.systemPrompt.section({ name: 'mcp-servers', order: 50, text: mcpSummary })
     }
+    this.context.systemPrompt.section({
+      name: 'aikit-studio-integration',
+      order: 49,
+      text: `AI Kit Studio integration:
+- The MCP server "aikit-studio" exposes AI Kit Studio. When it is connected, its tools appear either directly as mcp__aikit-studio__studio_get_started, mcp__aikit-studio__studio_search and mcp__aikit-studio__studio_execute, or through mcp_search and mcp_call in meta-tool mode.
+- Start with studio_get_started once. Use studio_search to find the exact operation and input schema, then studio_execute with { tool, arguments } to run it. Studio calls that change data require the user's approval; never bypass that step.
+- Studio automations are AI Kit Studio Schedules. Use studio_search for "schedules", then studio_execute with get_schedules_list, get_schedules_id or get_schedules_id_history to inspect them, and post_schedules_create, put_schedules_id or post_schedules_id_test to create, update or test them. Prefer these Studio tools over DSH's local schedule_* tools when the user is asking about Studio automations.
+- GitHub integration is scoped to the Studio project that owns the session workspace (/workspace/studio/<publicId>). Use studio_search/studio_execute with get_projects_publicid_repositories to discover linked repositories, then read repository trees, files, issues, pull requests and PR file diffs through get_integrations_github_repos_owner_repo_* tools. Only act on a linked repo for the project in scope.
+- Prefer DSH file editing tools on /workspace for local changes. If a GitHub write is explicitly requested, use the Studio repository integration with the least scope needed; a minted GitHub token is a secret and must never be printed, logged, written to a file, or included in chat.
+- Files under /workspace are the editable workspace for this DSH Cloud session. Use the normal file tools for changes and tell the user which paths changed.`,
+    })
     // Each session's working directory: a durable `working-directory/change`
     // event, the current directory in the model's user context, and the
     // directory every file tool resolves against. The fallback is the Edge's
@@ -1712,6 +1724,47 @@ export class EdgeSessionStore {
     return resolved?.value
   }
 
+  /**
+   * Persist the Studio MCP OAuth grant from the login callback and make sure
+   * its connector exists, without reserializing other OAuth connectors.
+   */
+  async saveStudioMcpConnection(input: StudioMcpConnectionInput): Promise<void> {
+    await this.ready
+    const servers = await this.doStorage.get<EdgeMcpServerConfig[]>(EdgeSessionStore.MCP_STORAGE_KEY) ?? []
+    const index = servers.findIndex(s => s.serverName === input.serverName)
+    const existing = index === -1 ? undefined : servers[index]
+    const next: EdgeMcpServerConfig = {
+      ...existing,
+      serverName: input.serverName,
+      url: input.url,
+      auth: { type: 'oauth' },
+      toolPolicy: existing?.toolPolicy ?? { mode: 'approve_all' },
+    }
+    if (index === -1) servers.push(next)
+    else servers[index] = next
+    await this.doStorage.put(EdgeSessionStore.MCP_STORAGE_KEY, servers)
+    this.mcpToolManager?.invalidateConfigCache()
+    await this.context.credentials.set(this.mcpCredentialRef(input.serverName), input.accessToken)
+    const refreshKey = `dsh-edge:mcp-refresh:${input.serverName}`
+    if (input.refreshToken !== undefined || input.expiresAt !== undefined) {
+      await this.doStorage.put(refreshKey, {
+        refreshToken: input.refreshToken ?? '',
+        expiresAt: input.expiresAt,
+        tokenEndpoint: input.tokenEndpoint,
+        client: input.client,
+        resource: input.resource,
+      })
+    } else {
+      await this.doStorage.delete(refreshKey)
+    }
+  }
+
+  async callMcpTool(serverName: string, toolName: string, args: unknown): Promise<import('./edge-mcp-tools.ts').McpCallResult> {
+    await this.ready
+    if (this.mcpToolManager === undefined) throw new Error('MCP not initialized')
+    return await this.mcpToolManager.callServerTool(serverName, toolName, args)
+  }
+
   /** Describe all registered settings namespaces with redacted secrets. */
   async describeSettings(): Promise<SettingsDescriptor[]> {
     await this.ready
@@ -1938,7 +1991,7 @@ export class EdgeSessionStore {
     return surfaceImage === true || effectiveInboxContainsImage(inbox)
   }
 
-  async createSession(input: CreateEdgeSessionInput & { cwd?: string }): Promise<EdgeSession> {
+  async createSession(input: CreateEdgeSessionInput & { cwd?: string; imported?: boolean }): Promise<EdgeSession> {
     const { agents, sessions } = await this.services()
     const title = normalizeSessionTitle(input.title, MAX_TITLE_BYTES)
     if (title.length === 0) {
@@ -1963,6 +2016,10 @@ export class EdgeSessionStore {
         messageSeqs: [],
         source: { kind: 'user' },
       })
+      if (input.imported === true) {
+        session.append('turn/start', { turn: 0 })
+        session.append('turn/end', { turn: 0, reason: { kind: 'completed' } })
+      }
       await sessions.flush(session)
       return summarize(session.header, session.snapshotEvents())
     } finally {
@@ -1970,6 +2027,77 @@ export class EdgeSessionStore {
       await handle.dispose().catch((disposeError: unknown) => {
         console.error('dsh-edge failed to release the created session.', disposeError)
       })
+    }
+  }
+
+  /** Mark an already-created Studio-imported session as an ordinary visible session. */
+  async markImportedSession(sessionId: SessionId): Promise<void> {
+    await this.ready
+    const { sessions } = await this.services()
+    const handle = await this.getOrResumeAgent(sessionId, '')
+    try {
+      const session = handle.agent.session
+      if (session.snapshotEvents().some(event => event.type === 'turn/start')) return
+      session.append('turn/start', { turn: 0 })
+      session.append('turn/end', { turn: 0, reason: { kind: 'completed' } })
+      await sessions.flush(session)
+    } finally {
+      await this.disposeResidentAgent(sessionId).catch(() => undefined)
+    }
+  }
+
+  /** Append a Studio transcript to an imported session as native user/assistant messages. */
+  async importStudioMessages(
+    sessionId: SessionId,
+    messages: readonly { role: string; content: string }[],
+  ): Promise<void> {
+    await this.ready
+    const { sessions } = await this.services()
+    const handle = await this.getOrResumeAgent(sessionId, '')
+    try {
+      const session = handle.agent.session
+      let turn = session.snapshotEvents().reduce((highest, event) => {
+        if (event.type === 'turn/start' || event.type === 'turn/end') return Math.max(highest, event.data.turn)
+        return highest
+      }, 0) + 1
+      let open = false
+      for (const message of messages) {
+        const text = message.content
+        if (message.role === 'user') {
+          if (open) {
+            session.append('turn/end', { turn, reason: { kind: 'completed' } })
+            turn += 1
+            open = false
+          }
+          session.append('turn/start', { turn })
+          open = true
+          session.append('user/message', createUserMessage({
+            content: [{ type: 'text', text }],
+            source: { kind: 'user' },
+          }), { surfaceOp: 'append' })
+        } else if (message.role === 'assistant') {
+          if (!open) {
+            session.append('turn/start', { turn })
+            open = true
+          }
+          session.append('assistant/message', {
+            turn,
+            step: 0,
+            message: createAssistantMessage({
+              content: [{ type: 'text', text }],
+              source: { provider: 'aikit-studio', model: 'studio-import' },
+            }),
+            stream: [],
+          }, { surfaceOp: 'append' })
+          session.append('turn/end', { turn, reason: { kind: 'completed' } })
+          turn += 1
+          open = false
+        }
+      }
+      if (open) session.append('turn/end', { turn, reason: { kind: 'completed' } })
+      await sessions.flush(session)
+    } finally {
+      await this.disposeResidentAgent(sessionId).catch(() => undefined)
     }
   }
 

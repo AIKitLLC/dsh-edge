@@ -10,7 +10,10 @@ import {
   workerArtifactPath,
 } from './wrangler-config-core.mjs'
 
-const sourceConfigPath = fileURLToPath(new URL('../wrangler.jsonc', import.meta.url))
+// The default file is the production configuration. Staging (or any other
+// isolated deployment) selects its own reviewed source config explicitly.
+const sourceConfigPath = process.env.DSH_EDGE_WRANGLER_CONFIG
+  ?? fileURLToPath(new URL('../wrangler.jsonc', import.meta.url))
 
 export { CONTAINER_IMAGE_REPOSITORY, containerApplicationName, containerImageReference, workerArtifactPath }
 

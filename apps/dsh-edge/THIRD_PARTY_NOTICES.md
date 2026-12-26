@@ -7,7 +7,7 @@
 
 ## DeepSeek Harness
 
-`dsh-edge` assembles published DeepSeek Harness packages and applies 11 version-bound adaptations to the pinned `0.2.2-rc.1` release. DeepSeek Harness remains under its upstream MIT license:
+`dsh-edge` assembles published DeepSeek Harness packages and applies 12 version-bound adaptations to the pinned `0.2.2-rc.1` release. DeepSeek Harness remains under its upstream MIT license:
 
 ```text
 MIT License

@@ -7,6 +7,9 @@ export const OWNER_HOST_DECLARATION: RegExp
 /** Pattern the standalone verifier uses to prove the shell declares the owner's access baseline (`__DSH_REMOTE_ACCESS__`). */
 export const OWNER_ACCESS_DECLARATION: RegExp
 
+/** Pattern the standalone verifier uses to prove the shell defers automatic credential onboarding. */
+export const MODELS_ONBOARDING_DECLARATION: RegExp
+
 /** Inject the head script into an assembled index document. */
 export function injectOwnerSessionGuard(html: string): string
 

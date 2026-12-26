@@ -70,5 +70,11 @@
     "version": "0.2.2-rc.1",
     "rationale": "The published model-listing cache schedules background refresh timers when discovery is enabled; these timers prevent a Durable Object from becoming idle even after unref. Remove automatic scheduling while retaining request-driven TTL, stale-while-refresh, credential scoping and single-flight. No public provider option exposes this refresh policy; maxAgeMs=0 also removes caching and can cause request bursts. standalone/tests/model-listing.test.mjs fails without the patch (an idle clock advance performs a second load). This patch alone is not evidence that the complete browser session hibernates.",
     "removeWhen": "The published provider exposes a request-driven TTL cache policy that does not schedule background timers, and the Edge idle/reconnect and listing single-flight tests pass without the patch."
+  },
+  {
+    "package": "@deepseek-ai/dsh-client-ui-workspace",
+    "version": "0.2.2-rc.1",
+    "rationale": "Adds an AI Kit Studio organization selector above the Workspaces list. The selector reads /api/studio/orgs and on change calls /api/studio/select-org, which replaces managed /workspace/studio/<projectId> workspaces with the selected organization's Studio projects. This is fork-only AI Kit Studio integration; upstream has no Studio project/organization concept.",
+    "removeWhen": "Upstream provides a workspace/account switcher slot or native Studio directory source; removed when this fork stops using the Studio Workspaces mapping."
   }
 ]

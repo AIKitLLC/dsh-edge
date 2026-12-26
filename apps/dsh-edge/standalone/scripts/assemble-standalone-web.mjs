@@ -187,6 +187,9 @@ async function main() {
 
   await rm(outputRoot, { recursive: true, force: true })
   await cp(shellDist, outputRoot, { recursive: true })
+  // Fork-shipped browser dependency: the rul-sqlite WASM module backs the
+  // IndexedDB Studio directory cache in the Workspaces organization switcher.
+  await cp(join(standaloneRoot, 'vendor', 'rul-sqlite'), join(outputRoot, 'rul-sqlite'), { recursive: true })
   await removeSourceMaps(outputRoot)
 
   const entries = []

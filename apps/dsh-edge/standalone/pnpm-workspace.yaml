@@ -279,4 +279,5 @@ patchedDependencies:
   '@deepseek-ai/dsh-workspace@0.2.2-rc.1': patches/@deepseek-ai__dsh-workspace@0.2.2-rc.1.patch
   '@deepseek-ai/dsh-tool-schedule@0.2.2-rc.1': patches/@deepseek-ai__dsh-tool-schedule@0.2.2-rc.1.patch
   '@deepseek-ai/dsh-client-ui-schedule@0.2.2-rc.1': patches/@deepseek-ai__dsh-client-ui-schedule@0.2.2-rc.1.patch
+  '@deepseek-ai/dsh-client-ui-workspace@0.2.2-rc.1': patches/@deepseek-ai__dsh-client-ui-workspace@0.2.2-rc.1.patch
   '@deepseek-ai/dsh-util-time@0.2.2-rc.1': patches/@deepseek-ai__dsh-util-time@0.2.2-rc.1.patch
