@@ -704,6 +704,31 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     return studioResultJson(result) as Record<string, unknown>
   }
 
+  /** List pull requests of a GitHub repo linked to a Studio project. */
+  async listStudioGitHubRepositoryPulls(projectPublicId: string, owner: string, repo: string, state: 'open' | 'closed' | 'all' = 'open'): Promise<Record<string, unknown>> {
+    await this.requireStudioConnector()
+    if (!/^[A-Za-z0-9_-]{1,80}$/u.test(projectPublicId)) throw new Error('Invalid Studio project id.')
+    if (!/^[A-Za-z0-9_.-]{1,100}$/u.test(owner) || !/^[A-Za-z0-9_.-]{1,100}$/u.test(repo)) throw new Error('Invalid GitHub repository.')
+    const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
+      tool: 'get_integrations_github_repos_owner_repo_pulls',
+      arguments: { owner, repo, query: { projectId: projectPublicId, state, page: 1, perPage: 20 } },
+    })
+    return studioResultJson(result) as Record<string, unknown>
+  }
+
+  /** List changed files and diffs of one pull request on a linked GitHub repo. */
+  async listStudioGitHubRepositoryPullFiles(projectPublicId: string, owner: string, repo: string, number: number): Promise<Record<string, unknown>> {
+    await this.requireStudioConnector()
+    if (!/^[A-Za-z0-9_-]{1,80}$/u.test(projectPublicId)) throw new Error('Invalid Studio project id.')
+    if (!/^[A-Za-z0-9_.-]{1,100}$/u.test(owner) || !/^[A-Za-z0-9_.-]{1,100}$/u.test(repo)) throw new Error('Invalid GitHub repository.')
+    if (!Number.isSafeInteger(number) || number <= 0) throw new Error('Invalid pull request number.')
+    const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
+      tool: 'get_integrations_github_repos_owner_repo_pulls_number_files',
+      arguments: { owner, repo, number, query: { projectId: projectPublicId, page: 1, perPage: 30 } },
+    })
+    return studioResultJson(result) as Record<string, unknown>
+  }
+
   /** Whether a native session belongs to a Studio chat and has its transcript loaded. */
   async getStudioSessionStatus(sessionId: string): Promise<{ studio: boolean; loaded: boolean }> {
     const transcripts = await this.ctx.storage.get<Record<string, { studioSessionId: string; loaded?: boolean }>>('dsh-edge:studio-transcript-map') ?? {}

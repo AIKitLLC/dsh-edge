@@ -10,7 +10,7 @@ diff --git a/lib/client.js b/lib/client.js
  					},
  					...getTriggerProps(row.blank ? void 0 : {
  						kind: "session",
-@@ -3660,7 +3660,347 @@
+@@ -3660,7 +3660,402 @@
  		* @param props - composed slot props (shell owner share + store + injected actions).
  		* @returns the region element tree.
  		*/
@@ -172,6 +172,59 @@ diff --git a/lib/client.js b/lib/client.js
 +				void syncStudioChatPages(projects, chats);
 +			} catch (error) { console.warn("dsh-edge: Studio browser cache failed", error instanceof Error ? error.message : String(error)); }
 +		}
++		function StudioPullsBrowser({ repo, onClose }) {
++			const [state, setState] = react.useState({ loading: true, error: "", items: [] });
++			const [active, setActive] = react.useState(null);
++			const loadPulls = async () => {
++				setState({ loading: true, error: "", items: [] });
++				try {
++					const query = new URLSearchParams({ projectId: repo.projectId, owner: repo.owner, repo: repo.name, state: "open" });
++					const response = await fetch("/api/studio/github/pulls?" + query.toString(), { credentials: "same-origin" });
++					const payload = await response.json().catch(() => ({}));
++					if (!response.ok) throw new Error(payload.error || "Could not load pull requests.");
++					setState({ loading: false, error: "", items: Array.isArray(payload.items) ? payload.items : [] });
++				} catch (error) { setState({ loading: false, error: error instanceof Error ? error.message : "Could not load pull requests.", items: [] }); }
++			};
++			const openPull = async (pr) => {
++				setActive({ pr, loading: true, error: "", files: [] });
++				try {
++					const query = new URLSearchParams({ projectId: repo.projectId, owner: repo.owner, repo: repo.name, number: String(pr.number) });
++					const response = await fetch("/api/studio/github/pull-files?" + query.toString(), { credentials: "same-origin" });
++					const payload = await response.json().catch(() => ({}));
++					if (!response.ok) throw new Error(payload.error || "Could not load pull request files.");
++					setActive({ pr, loading: false, error: "", files: Array.isArray(payload.files) ? payload.files : [] });
++				} catch (error) { setActive({ pr, loading: false, error: error instanceof Error ? error.message : "Could not load pull request files.", files: [] }); }
++			};
++			react.useEffect(() => { void loadPulls(); }, [repo.projectId, repo.owner, repo.name]);
++			return (0, react_jsx_runtime.jsx)("div", { role: "dialog", "aria-label": "GitHub pull request browser", style: { position: "fixed", inset: 0, zIndex: 2147483000, background: "rgba(0,0,0,0.55)", display: "flex", alignItems: "center", justifyContent: "center" }, onClick: onClose, children: (0, react_jsx_runtime.jsxs)("div", { onClick: (event) => event.stopPropagation(), style: { width: "min(960px, 92vw)", maxHeight: "82vh", overflow: "auto", background: "#0f172a", color: "#e2e8f0", border: "1px solid #334155", borderRadius: "10px", padding: "14px", font: "12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace" }, children: [
++				(0, react_jsx_runtime.jsxs)("div", { style: { display: "flex", alignItems: "center", gap: "8px", marginBottom: "10px" }, children: [
++					(0, react_jsx_runtime.jsx)("strong", { children: repo.fullName }),
++					(0, react_jsx_runtime.jsx)("span", { style: { opacity: 0.65 }, children: "Open pull requests" }),
++					(0, react_jsx_runtime.jsx)("span", { style: { flex: 1 } }),
++					(0, react_jsx_runtime.jsx)("button", { type: "button", onClick: onClose, children: "Close" })
++				] }),
++				state.error ? (0, react_jsx_runtime.jsx)("div", { role: "alert", style: { color: "#fca5a5", marginBottom: "8px" }, children: state.error }) : null,
++				active !== null ? (0, react_jsx_runtime.jsxs)("div", { children: [
++					(0, react_jsx_runtime.jsxs)("div", { style: { display: "flex", alignItems: "center", gap: "8px", marginBottom: "8px", flexWrap: "wrap" }, children: [
++						(0, react_jsx_runtime.jsx)("button", { type: "button", onClick: () => setActive(null), children: "Back" }),
++						(0, react_jsx_runtime.jsx)("strong", { children: "#" + active.pr.number + " " + active.pr.title }),
++						(0, react_jsx_runtime.jsx)("a", { href: active.pr.url, target: "_blank", rel: "noreferrer", style: { color: "#8eb4ff" }, children: "Open on GitHub" })
++					] }),
++					active.error ? (0, react_jsx_runtime.jsx)("div", { role: "alert", style: { color: "#fca5a5", marginBottom: "8px" }, children: active.error }) : null,
++					active.loading ? (0, react_jsx_runtime.jsx)("div", { children: "Loading pull request files…" }) : active.files.length === 0 ? (0, react_jsx_runtime.jsx)("div", { style: { opacity: 0.7 }, children: "No file changes returned." }) : (0, react_jsx_runtime.jsx)("div", { style: { display: "flex", flexDirection: "column", gap: "12px" }, children: active.files.map((file) => (0, react_jsx_runtime.jsxs)("div", { children: [
++						(0, react_jsx_runtime.jsxs)("div", { style: { marginBottom: "4px" }, children: [
++							(0, react_jsx_runtime.jsx)("strong", { children: file.filename }),
++							(0, react_jsx_runtime.jsx)("span", { style: { opacity: 0.7 }, children: "  " + String(file.status || "modified") + "  +" + String(file.additions || 0) + " -" + String(file.deletions || 0) })
++						] }),
++						(0, react_jsx_runtime.jsx)("pre", { style: { whiteSpace: "pre", overflowX: "auto", background: "#0b1220", border: "1px solid #334155", borderRadius: "6px", padding: "8px", margin: 0 }, children: typeof file.patch === "string" && file.patch.length > 0 ? file.patch : "No text patch available." })
++					] }, file.filename)) })
++				] }) : state.loading ? (0, react_jsx_runtime.jsx)("div", { children: "Loading pull requests…" }) : state.items.length === 0 ? (0, react_jsx_runtime.jsx)("div", { style: { opacity: 0.7 }, children: "No open pull requests." }) : (0, react_jsx_runtime.jsx)("div", { style: { display: "flex", flexDirection: "column", gap: "4px" }, children: state.items.map((pr) => (0, react_jsx_runtime.jsxs)("button", { type: "button", onClick: () => void openPull(pr), style: { textAlign: "left", background: "transparent", color: "#93c5fd", border: 0, padding: "5px 0", cursor: "pointer" }, children: [
++					(0, react_jsx_runtime.jsx)("strong", { children: "#" + pr.number }),
++					" " + pr.title + "  ",
++					(0, react_jsx_runtime.jsx)("span", { style: { opacity: 0.65 }, children: "by " + (pr.author || "unknown") + (pr.draft ? " · draft" : "") })
++				] }, String(pr.number))) })
++			] }) });
++		}
 +		function StudioRepoBrowser({ repo, onClose }) {
 +			const [state, setState] = react.useState({ path: "", entries: [], loading: true, error: "" });
 +			const [file, setFile] = react.useState(null);
@@ -248,6 +301,7 @@ diff --git a/lib/client.js b/lib/client.js
 +			const [switching, setSwitching] = react.useState(false);
 +			const [repositories, setRepositories] = react.useState([]);
 +			const [browserRepo, setBrowserRepo] = react.useState(null);
++			const [pullsRepo, setPullsRepo] = react.useState(null);
 +			react.useEffect(() => {
 +				let cancelled = false;
 +				fetch("/api/studio/orgs", { credentials: "same-origin" }).then(async (response) => {
@@ -331,11 +385,12 @@ diff --git a/lib/client.js b/lib/client.js
 +							(0, react_jsx_runtime.jsx)("summary", { style: { cursor: "pointer" }, children: "GitHub repositories (" + repositories.length + ")" }),
 +							(0, react_jsx_runtime.jsx)("div", { style: { display: "flex", flexDirection: "column", gap: "3px", marginTop: "3px" }, children: repositories.map((repo) => (0, react_jsx_runtime.jsxs)("div", { children: [
 +								(0, react_jsx_runtime.jsx)("span", { style: { opacity: 0.7 }, children: repo.projectTitle + ": " }),
-+								(0, react_jsx_runtime.jsx)("a", { href: "https://github.com/" + encodeURIComponent(repo.owner) + "/" + encodeURIComponent(repo.name), target: "_blank", rel: "noreferrer", style: { color: "#8eb4ff" }, children: repo.fullName }), (0, react_jsx_runtime.jsx)("button", { type: "button", onClick: () => setBrowserRepo(repo), style: { marginLeft: "4px", fontSize: "10px", padding: "1px 4px" }, children: "Browse" })
++								(0, react_jsx_runtime.jsx)("a", { href: "https://github.com/" + encodeURIComponent(repo.owner) + "/" + encodeURIComponent(repo.name), target: "_blank", rel: "noreferrer", style: { color: "#8eb4ff" }, children: repo.fullName }), (0, react_jsx_runtime.jsx)("button", { type: "button", onClick: () => setBrowserRepo(repo), style: { marginLeft: "4px", fontSize: "10px", padding: "1px 4px" }, children: "Browse" }), (0, react_jsx_runtime.jsx)("button", { type: "button", onClick: () => setPullsRepo(repo), style: { marginLeft: "4px", fontSize: "10px", padding: "1px 4px" }, children: "Pulls" })
 +							] }, String(repo.id) + ":" + repo.fullName)) })
 +						]
 +					}) : null,
 +					browserRepo !== null ? (0, react_jsx_runtime.jsx)(StudioRepoBrowser, { repo: browserRepo, onClose: () => setBrowserRepo(null) }) : null,
++					pullsRepo !== null ? (0, react_jsx_runtime.jsx)(StudioPullsBrowser, { repo: pullsRepo, onClose: () => setPullsRepo(null) }) : null,
 +					state.error ? (0, react_jsx_runtime.jsxs)("div", { role: "alert", style: { fontSize: "11px", color: "#e07979", display: "flex", flexDirection: "column", gap: "3px" }, children: [(0, react_jsx_runtime.jsx)("span", { children: state.error }), (0, react_jsx_runtime.jsx)("a", { href: "/api/auth/mcp/start", style: { color: "#8eb4ff", textDecoration: "underline" }, children: "Reconnect AI Kit Studio" })] }) : null
 +				]
 +			});
@@ -358,7 +413,7 @@ diff --git a/lib/client.js b/lib/client.js
  			const home = useHostInfo((info) => info.home);
  			const shortcuts = useShortcuts((rows) => rows);
  			const searchShortcut = shortcuts.find((row) => row.id === "session.search");
-@@ -3941,6 +4281,9 @@
+@@ -3941,6 +4336,9 @@
  			return (0, react_jsx_runtime.jsxs)("div", {
  				className: clsx(WorkspaceBrowser_module_css_default.root, !wide && WorkspaceBrowser_module_css_default.rail),
  				children: [

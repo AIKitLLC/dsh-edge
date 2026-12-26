@@ -155,6 +155,30 @@ export default {
           return jsonResponse({ error: error instanceof Error ? error.message : 'Could not read linked GitHub repository.' }, 502)
         }
       }
+      if (request.method === 'GET' && (url.pathname === '/api/studio/github/pulls' || url.pathname === '/api/studio/github/pull-files')) {
+        const projectId = url.searchParams.get('projectId')
+        const owner = url.searchParams.get('owner')
+        const repo = url.searchParams.get('repo')
+        if (projectId === null || projectId === '' || owner === null || owner === '' || repo === null || repo === '') {
+          return jsonResponse({ error: 'projectId, owner and repo are required.' }, 400)
+        }
+        try {
+          if (url.pathname === '/api/studio/github/pull-files') {
+            const number = Number(url.searchParams.get('number'))
+            if (!Number.isSafeInteger(number) || number <= 0) return jsonResponse({ error: 'A positive pull request number is required.' }, 400)
+            const pending = instanceStub.listStudioGitHubRepositoryPullFiles(projectId, owner, repo, number) as Promise<Record<string, unknown>>
+            return jsonResponse(await pending)
+          }
+          const requestedState = url.searchParams.get('state') ?? 'open'
+          if (requestedState !== 'open' && requestedState !== 'closed' && requestedState !== 'all') {
+            return jsonResponse({ error: 'state must be open, closed or all.' }, 400)
+          }
+          const pending = instanceStub.listStudioGitHubRepositoryPulls(projectId, owner, repo, requestedState) as Promise<Record<string, unknown>>
+          return jsonResponse(await pending)
+        } catch (error) {
+          return jsonResponse({ error: error instanceof Error ? error.message : 'Could not read linked GitHub pull requests.' }, 502)
+        }
+      }
       if (request.method === 'GET' && url.pathname === '/api/studio/session-status') {
         const sessionId = url.searchParams.get('sessionId')
         if (sessionId === null || sessionId === '') return jsonResponse({ error: 'sessionId is required.' }, 400)
