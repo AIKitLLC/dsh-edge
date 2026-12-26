@@ -737,6 +737,17 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     return studioResultJson(result) as Record<string, unknown>
   }
 
+  /** Create a new agent-instance chat in a Studio project. */
+  async createStudioProjectChat(projectPublicId: string, title: string): Promise<Record<string, unknown>> {
+    await this.requireStudioConnector()
+    if (!/^[A-Za-z0-9_-]{1,80}$/u.test(projectPublicId)) throw new Error('Invalid Studio project id.')
+    if (title.trim() === '' || title.length > 200) throw new Error('Chat title must be between 1 and 200 characters.')
+    const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
+      tool: 'post_projects_publicid_chats', arguments: { publicId: projectPublicId, body: { title } },
+    })
+    return studioResultJson(result) as Record<string, unknown>
+  }
+
   /** List one folder of a GitHub repo linked to a Studio project (editor repository context). */
   async listStudioGitHubRepositoryTree(projectPublicId: string, owner: string, repo: string, path: string, ref?: string): Promise<Record<string, unknown>> {
     await this.requireStudioConnector()
