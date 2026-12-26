@@ -10,7 +10,7 @@ diff --git a/lib/client.js b/lib/client.js
  					},
  					...getTriggerProps(row.blank ? void 0 : {
  						kind: "session",
-@@ -3660,7 +3660,589 @@
+@@ -3660,7 +3660,681 @@
  		* @param props - composed slot props (shell owner share + store + injected actions).
  		* @returns the region element tree.
  		*/
@@ -172,6 +172,95 @@ diff --git a/lib/client.js b/lib/client.js
 +				console.info("dsh-edge: Studio directory cached with rul-sqlite", { orgId, projectCount, chatCount });
 +				void syncStudioChatPages(projects, chats);
 +			} catch (error) { console.warn("dsh-edge: Studio browser cache failed", error instanceof Error ? error.message : String(error)); }
++		}
++		function BrowserFilesEditor({ onClose }) {
++			const [files, setFiles] = react.useState([]);
++			const [name, setName] = react.useState("");
++			const [content, setContent] = react.useState("");
++			const [saved, setSaved] = react.useState("");
++			const [status, setStatus] = react.useState("Loading browser files…");
++			const remoteRef = react.useRef({ exists: false, content: "" });
++			const getDir = async () => {
++				if (!navigator.storage || !navigator.storage.getDirectory) throw new Error("OPFS is not available in this browser.");
++				const root = await navigator.storage.getDirectory();
++				return await root.getDirectoryHandle("dsh-cloud-editor", { create: true });
++			};
++			const mirrorPath = (fileName) => "/workspace/browser-files/" + fileName;
++			const readRemote = async (fileName) => {
++				const response = await fetch("/api/workspace/file?path=" + encodeURIComponent(mirrorPath(fileName)), { credentials: "same-origin" });
++				if (response.status === 404) return { exists: false, content: "" };
++				if (!response.ok) throw new Error("Could not read DSH mirror (HTTP " + response.status + ").");
++				return { exists: true, content: await response.text() };
++			};
++			const loadFiles = async () => {
++				try {
++					const dir = await getDir(); const names = [];
++					for await (const [entryName, handle] of dir.entries()) if (handle.kind === "file") names.push(entryName);
++					names.sort(); setFiles(names); setStatus(names.length === 0 ? "No browser files yet — create one." : "Select a browser file to edit.");
++				} catch (error) { setStatus(error instanceof Error ? error.message : "Could not list OPFS files."); }
++			};
++			const openFile = async (fileName) => {
++				try {
++					const dir = await getDir(); const handle = await dir.getFileHandle(fileName); const text = await (await handle.getFile()).text();
++					setName(fileName); setContent(text); setSaved(text);
++					try { remoteRef.current = await readRemote(fileName); } catch { remoteRef.current = { exists: false, content: "" }; }
++					setStatus("Opened " + fileName);
++				} catch (error) { setStatus(error instanceof Error ? error.message : "Could not open browser file."); }
++			};
++			const newFile = async () => {
++				const next = window.prompt("Browser file name", "notes.md");
++				if (next === null || next.trim() === "" || next.includes("/") || next.includes("\\")) return;
++				try { await (await getDir()).getFileHandle(next.trim(), { create: true }); await loadFiles(); await openFile(next.trim()); }
++				catch (error) { setStatus(error instanceof Error ? error.message : "Could not create browser file."); }
++			};
++			const persist = async (text) => {
++				if (name === "") return;
++				try {
++					const dir = await getDir(); const handle = await dir.getFileHandle(name, { create: true }); const writable = await handle.createWritable(); await writable.write(text); await writable.close();
++					const serverNow = await readRemote(name);
++					if (serverNow.exists && serverNow.content !== text && serverNow.content !== remoteRef.current.content) { setSaved(text); setStatus("DSH copy changed elsewhere — local saved; review conflict before pushing."); return; }
++					const response = await fetch("/api/workspace/file?path=" + encodeURIComponent(mirrorPath(name)), { method: "PUT", credentials: "same-origin", headers: { "content-type": "text/plain; charset=utf-8" }, body: text });
++					if (!response.ok) throw new Error("DSH mirror save failed (HTTP " + response.status + ").");
++					remoteRef.current = { exists: true, content: text }; setSaved(text); setStatus("Saved locally + DSH mirror at " + new Date().toLocaleTimeString());
++				} catch (error) { setStatus(error instanceof Error ? error.message : "Could not save browser file."); }
++			};
++			const pullRemote = async () => {
++				if (name === "") return;
++				try {
++					const remote = await readRemote(name);
++					if (!remote.exists) { setStatus("No DSH mirror file yet."); return; }
++					const dir = await getDir(); const handle = await dir.getFileHandle(name, { create: true }); const writable = await handle.createWritable(); await writable.write(remote.content); await writable.close();
++					remoteRef.current = remote; setContent(remote.content); setSaved(remote.content); setStatus("Loaded DSH mirror into browser file.");
++				} catch (error) { setStatus(error instanceof Error ? error.message : "Could not pull DSH mirror."); }
++			};
++			react.useEffect(() => { void loadFiles(); }, []);
++			react.useEffect(() => {
++				if (name === "" || content === saved) return;
++				setStatus("Unsaved changes…");
++				const timer = window.setTimeout(() => { void persist(content); }, 700);
++				return () => window.clearTimeout(timer);
++			}, [content, saved, name]);
++			return (0, react_jsx_runtime.jsx)("div", { role: "dialog", "aria-label": "Browser files editor", style: { position: "fixed", inset: 0, zIndex: 2147483000, background: "rgba(0,0,0,0.55)", display: "flex", alignItems: "center", justifyContent: "center" }, onClick: onClose, children: (0, react_jsx_runtime.jsxs)("div", { onClick: (event) => event.stopPropagation(), style: { width: "min(1040px, 94vw)", height: "78vh", display: "flex", flexDirection: "column", background: "#0f172a", color: "#e2e8f0", border: "1px solid #334155", borderRadius: "10px", padding: "14px", font: "12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace" }, children: [
++				(0, react_jsx_runtime.jsxs)("div", { style: { display: "flex", alignItems: "center", gap: "8px", marginBottom: "8px" }, children: [
++					(0, react_jsx_runtime.jsx)("strong", { children: "Browser files (OPFS)" }),
++					(0, react_jsx_runtime.jsx)("span", { style: { flex: 1 } }),
++					(0, react_jsx_runtime.jsx)("button", { type: "button", onClick: () => void newFile(), children: "New file" }),
++					(0, react_jsx_runtime.jsx)("button", { type: "button", onClick: () => void loadFiles(), children: "Refresh" }),
++					(0, react_jsx_runtime.jsx)("button", { type: "button", onClick: onClose, children: "Close" })
++				] }),
++				(0, react_jsx_runtime.jsxs)("div", { style: { display: "flex", gap: "10px", flex: 1, minHeight: 0 }, children: [
++					(0, react_jsx_runtime.jsx)("div", { style: { width: "220px", overflow: "auto", borderRight: "1px solid #334155", paddingRight: "8px", display: "flex", flexDirection: "column", gap: "3px" }, children: files.length === 0 ? (0, react_jsx_runtime.jsx)("span", { style: { opacity: 0.6 }, children: "No files" }) : files.map((fileName) => (0, react_jsx_runtime.jsx)("button", { type: "button", onClick: () => void openFile(fileName), style: { textAlign: "left", background: fileName === name ? "#1e293b" : "transparent", border: 0, padding: "3px 5px", borderRadius: "4px", color: "#93c5fd", cursor: "pointer" }, children: fileName }, fileName)) }),
++					(0, react_jsx_runtime.jsxs)("div", { style: { flex: 1, display: "flex", flexDirection: "column", gap: "6px", minWidth: 0 }, children: [
++						(0, react_jsx_runtime.jsxs)("div", { style: { display: "flex", alignItems: "center", gap: "8px" }, children: [
++							(0, react_jsx_runtime.jsx)("strong", { children: name === "" ? "No file selected" : name }),
++							(0, react_jsx_runtime.jsx)("span", { style: { flex: 1 } }),
++							(0, react_jsx_runtime.jsx)("button", { type: "button", onClick: () => void pullRemote(), disabled: name === "", children: "Pull DSH mirror" })
++						] }),
++						(0, react_jsx_runtime.jsx)("textarea", { value: content, onChange: (event) => setContent(event.target.value), spellCheck: false, disabled: name === "", style: { flex: 1, width: "100%", whiteSpace: "pre", background: "#0b1220", color: "#e2e8f0", border: "1px solid #334155", borderRadius: "6px", padding: "8px", font: "12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace" } })
++					] })
++				] }),
++				(0, react_jsx_runtime.jsx)("div", { role: "status", style: { marginTop: "8px", opacity: 0.8 }, children: status })
++			] }) });
 +		}
 +		function StudioAutomationsBrowser({ onClose }) {
 +			const [state, setState] = react.useState({ loading: true, error: "", items: [] });
@@ -382,6 +471,7 @@ diff --git a/lib/client.js b/lib/client.js
 +			const [browserRepo, setBrowserRepo] = react.useState(null);
 +			const [pullsRepo, setPullsRepo] = react.useState(null);
 +			const [automationsOpen, setAutomationsOpen] = react.useState(false);
++			const [browserFilesOpen, setBrowserFilesOpen] = react.useState(false);
 +			react.useEffect(() => {
 +				let cancelled = false;
 +				fetch("/api/studio/orgs", { credentials: "same-origin" }).then(async (response) => {
@@ -477,6 +567,7 @@ diff --git a/lib/client.js b/lib/client.js
 +					switching ? (0, react_jsx_runtime.jsx)("span", { role: "status", style: { fontSize: "11px", opacity: 0.7 }, children: "Loading Studio projects…" }) : null,
 +					(0, react_jsx_runtime.jsx)("button", { type: "button", onClick: () => setAutomationsOpen(true), style: { fontSize: "11px", textAlign: "left", background: "transparent", border: 0, padding: 0, color: "#8eb4ff", cursor: "pointer" }, children: "Studio automations" }),
 +					(0, react_jsx_runtime.jsx)("button", { type: "button", onClick: () => void newStudioChat(), style: { fontSize: "11px", textAlign: "left", background: "transparent", border: 0, padding: 0, color: "#8eb4ff", cursor: "pointer" }, children: "New Studio chat" }),
++					(0, react_jsx_runtime.jsx)("button", { type: "button", onClick: () => setBrowserFilesOpen(true), style: { fontSize: "11px", textAlign: "left", background: "transparent", border: 0, padding: 0, color: "#8eb4ff", cursor: "pointer" }, children: "Browser files" }),
 +					repositories.length > 0 ? (0, react_jsx_runtime.jsxs)("details", {
 +						style: { fontSize: "11px", opacity: 0.9 },
 +						children: [
@@ -490,6 +581,7 @@ diff --git a/lib/client.js b/lib/client.js
 +					browserRepo !== null ? (0, react_jsx_runtime.jsx)(StudioRepoBrowser, { repo: browserRepo, onClose: () => setBrowserRepo(null) }) : null,
 +					pullsRepo !== null ? (0, react_jsx_runtime.jsx)(StudioPullsBrowser, { repo: pullsRepo, onClose: () => setPullsRepo(null) }) : null,
 +					automationsOpen ? (0, react_jsx_runtime.jsx)(StudioAutomationsBrowser, { onClose: () => setAutomationsOpen(false) }) : null,
++					browserFilesOpen ? (0, react_jsx_runtime.jsx)(BrowserFilesEditor, { onClose: () => setBrowserFilesOpen(false) }) : null,
 +					state.error ? (0, react_jsx_runtime.jsxs)("div", { role: "alert", style: { fontSize: "11px", color: "#e07979", display: "flex", flexDirection: "column", gap: "3px" }, children: [(0, react_jsx_runtime.jsx)("span", { children: state.error }), (0, react_jsx_runtime.jsx)("a", { href: "/api/auth/mcp/start", style: { color: "#8eb4ff", textDecoration: "underline" }, children: "Reconnect AI Kit Studio" })] }) : null
 +				]
 +			});
@@ -600,7 +692,7 @@ diff --git a/lib/client.js b/lib/client.js
  			const home = useHostInfo((info) => info.home);
  			const shortcuts = useShortcuts((rows) => rows);
  			const searchShortcut = shortcuts.find((row) => row.id === "session.search");
-@@ -3941,6 +4523,10 @@
+@@ -3941,6 +4615,10 @@
  			return (0, react_jsx_runtime.jsxs)("div", {
  				className: clsx(WorkspaceBrowser_module_css_default.root, !wide && WorkspaceBrowser_module_css_default.rail),
  				children: [
