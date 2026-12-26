@@ -39,7 +39,7 @@ import { normalizeSessionTitle } from '@deepseek-ai/dsh-session-title'
 import { DurableObject } from 'cloudflare:workers'
 import { OWNER_SESSION_EXPIRY_HEADER } from './auth.ts'
 import type { StudioMcpConnectionInput } from './mcp-login.ts'
-import { studioChatMessagesFromResult, studioChatsFromResult, studioChatSessionRecordsFromResult, studioOrganizationsFromResult, studioProjectsFromResult, studioProjectWorkspacePath, studioResultJson, studioSessionIdFromAgentResult, type StudioChatMessage, type StudioChatSessionRecord, type StudioChatSummary, type StudioOrganizationSummary, type StudioProjectSummary } from './studio-directory.ts'
+import { studioChatMessagesFromResult, studioChatsFromResult, studioChatSessionRecordsFromResult, studioGitHubTokenFromResult, studioOrganizationsFromResult, studioProjectsFromResult, studioProjectWorkspacePath, studioResultJson, studioSessionIdFromAgentResult, type StudioChatMessage, type StudioChatSessionRecord, type StudioChatSummary, type StudioOrganizationSummary, type StudioProjectSummary } from './studio-directory.ts'
 import { CONTAINER_MAX_CONCURRENT_COMMANDS, ContainerActivity } from './container-activity.ts'
 import { resolveEdgeRuntimeBackends } from './runtime-backends.ts'
 import { LIGHT_SHELL_COMMANDS, routeBashCommand } from './bash-routing.ts'
@@ -727,6 +727,110 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
       arguments: { owner, repo, number, query: { projectId: projectPublicId, page: 1, perPage: 30 } },
     })
     return studioResultJson(result) as Record<string, unknown>
+  }
+
+  /** Mint a one-repo GitHub App token through Studio; the token stays in Worker memory only. */
+  private async mintStudioGitHubToken(projectPublicId: string, owner: string, repo: string, access: 'read' | 'write'): Promise<string> {
+    const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
+      tool: 'post_integrations_github_repos_owner_repo_token',
+      arguments: { owner, repo, query: { projectId: projectPublicId }, body: { access } },
+    })
+    const token = studioGitHubTokenFromResult(result)
+    if (token === undefined) throw new Error('Studio did not return a GitHub repository token.')
+    return token
+  }
+
+  /** Verify the Studio GitHub read token path without exposing the token to the browser. */
+  async probeStudioGitHubReadAccess(projectPublicId: string, owner: string, repo: string): Promise<{ ok: boolean; status: number; defaultBranch?: string }> {
+    await this.requireStudioConnector()
+    if (!/^[A-Za-z0-9_-]{1,80}$/u.test(projectPublicId)) throw new Error('Invalid Studio project id.')
+    if (!/^[A-Za-z0-9_.-]{1,100}$/u.test(owner) || !/^[A-Za-z0-9_.-]{1,100}$/u.test(repo)) throw new Error('Invalid GitHub repository.')
+    const token = await this.mintStudioGitHubToken(projectPublicId, owner, repo, 'read')
+    const response = await fetch(`https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`, {
+      headers: {
+        authorization: `Bearer ${token}`,
+        accept: 'application/vnd.github+json',
+        'x-github-api-version': '2022-11-28',
+        'user-agent': 'dsh-edge-studio',
+      },
+    })
+    const payload = await response.json().catch(() => ({})) as { default_branch?: unknown }
+    return {
+      ok: response.ok,
+      status: response.status,
+      ...(typeof payload.default_branch === 'string' ? { defaultBranch: payload.default_branch } : {}),
+    }
+  }
+
+  /** Commit one edited file to a fresh branch of a linked repo and open a pull request. */
+  async createStudioGitHubPullRequest(input: {
+    projectPublicId: string; owner: string; repo: string; path: string; content: string; title: string; body?: string
+  }): Promise<{ number: number; url: string; branch: string }> {
+    await this.requireStudioConnector()
+    if (!/^[A-Za-z0-9_-]{1,80}$/u.test(input.projectPublicId)) throw new Error('Invalid Studio project id.')
+    if (!/^[A-Za-z0-9_.-]{1,100}$/u.test(input.owner) || !/^[A-Za-z0-9_.-]{1,100}$/u.test(input.repo)) throw new Error('Invalid GitHub repository.')
+    if (input.path === '' || input.path.length > 500) throw new Error('Invalid repository file path.')
+    if (input.title.trim() === '' || input.title.length > 256) throw new Error('Pull request title is required (max 256 characters).')
+    if (input.body !== undefined && input.body.length > 5_000) throw new Error('Pull request description is too long.')
+    if (input.content.length > 1_000_000) throw new Error('Edited file is too large to commit from the browser.')
+    const token = await this.mintStudioGitHubToken(input.projectPublicId, input.owner, input.repo, 'write')
+    const api = async (path: string, init?: RequestInit): Promise<{ status: number; payload: Record<string, unknown> }> => {
+      const response = await fetch(`https://api.github.com/repos/${encodeURIComponent(input.owner)}/${encodeURIComponent(input.repo)}${path}`, {
+        ...init,
+        headers: {
+          authorization: `Bearer ${token}`,
+          accept: 'application/vnd.github+json',
+          'x-github-api-version': '2022-11-28',
+          'user-agent': 'dsh-edge-studio',
+          ...(init?.body === undefined ? {} : { 'content-type': 'application/json' }),
+          ...(init?.headers as Record<string, string> | undefined),
+        },
+      })
+      const payload = await response.json().catch(() => ({})) as Record<string, unknown>
+      if (!response.ok) {
+        const message = typeof payload.message === 'string' ? payload.message.slice(0, 200) : `GitHub API returned HTTP ${response.status}.`
+        throw new Error(message)
+      }
+      return { status: response.status, payload }
+    }
+    const repoInfo = await api('')
+    const defaultBranch = repoInfo.payload.default_branch
+    if (typeof defaultBranch !== 'string' || defaultBranch === '') throw new Error('GitHub repository has no default branch.')
+    const branch = `dsh-cloud/edit-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+    const encodeRef = (ref: string): string => ref.split('/').map(encodeURIComponent).join('/')
+    const baseRef = await api(`/git/ref/heads/${encodeRef(defaultBranch)}`)
+    const baseObject = baseRef.payload.object as { sha?: unknown } | undefined
+    if (typeof baseObject?.sha !== 'string') throw new Error('Could not read the default branch commit.')
+    await api('/git/refs', { method: 'POST', body: JSON.stringify({ ref: `refs/heads/${branch}`, sha: baseObject.sha }) })
+    const encodedPath = input.path.split('/').map(encodeURIComponent).join('/')
+    let existingSha: string | undefined
+    const existingResponse = await fetch(`https://api.github.com/repos/${encodeURIComponent(input.owner)}/${encodeURIComponent(input.repo)}/contents/${encodedPath}?ref=${encodeURIComponent(branch)}`, {
+      headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28', 'user-agent': 'dsh-edge-studio' },
+    })
+    if (existingResponse.ok) {
+      const existing = await existingResponse.json().catch(() => ({})) as { sha?: unknown }
+      if (typeof existing.sha === 'string') existingSha = existing.sha
+    } else if (existingResponse.status !== 404) {
+      throw new Error(`Could not inspect the target file on GitHub (HTTP ${existingResponse.status}).`)
+    }
+    const bytes = new TextEncoder().encode(input.content)
+    let binary = ''
+    for (let offset = 0; offset < bytes.length; offset += 0x8000) binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000))
+    const encodedContent = btoa(binary)
+    await api(`/contents/${encodedPath}`, {
+      method: 'PUT',
+      body: JSON.stringify({
+        message: input.title, content: encodedContent, branch, ...(existingSha === undefined ? {} : { sha: existingSha }),
+      }),
+    })
+    const pull = await api('/pulls', {
+      method: 'POST',
+      body: JSON.stringify({ title: input.title, head: branch, base: defaultBranch, body: input.body ?? '' }),
+    })
+    const number = pull.payload.number
+    const url = pull.payload.html_url
+    if (typeof number !== 'number' || typeof url !== 'string') throw new Error('GitHub did not return the created pull request.')
+    return { number, url, branch }
   }
 
   /** Whether a native session belongs to a Studio chat and has its transcript loaded. */

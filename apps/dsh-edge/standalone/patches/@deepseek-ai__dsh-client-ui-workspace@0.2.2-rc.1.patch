@@ -10,7 +10,7 @@ diff --git a/lib/client.js b/lib/client.js
  					},
  					...getTriggerProps(row.blank ? void 0 : {
  						kind: "session",
-@@ -3660,7 +3660,402 @@
+@@ -3660,7 +3660,416 @@
  		* @param props - composed slot props (shell owner share + store + injected actions).
  		* @returns the region element tree.
  		*/
@@ -265,6 +265,19 @@ diff --git a/lib/client.js b/lib/client.js
 +					setSaveState("Saved to workspace: " + targetPath);
 +				} catch (error) { setSaveState(error instanceof Error ? error.message : "Could not save file to workspace."); }
 +			};
++			const createPullRequest = async () => {
++				if (file === null) return;
++				const title = window.prompt("Pull request title", "Update " + file.path + " from DSH Cloud");
++				if (title === null || title.trim() === "") return;
++				const description = window.prompt("Pull request description (optional)", "") ?? "";
++				setSaveState("Creating pull request…");
++				try {
++					const response = await fetch("/api/studio/github/pull-request", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify({ projectId: repo.projectId, owner: repo.owner, repo: repo.name, path: file.path, content: draft, title: title.trim(), body: description }) });
++					const payload = await response.json().catch(() => ({}));
++					if (!response.ok) throw new Error(payload.error || "Could not create pull request.");
++					setSaveState("Pull request #" + String(payload.number) + " created: " + String(payload.url));
++				} catch (error) { setSaveState(error instanceof Error ? error.message : "Could not create pull request."); }
++			};
 +			react.useEffect(() => { void loadTree(""); }, [repo.projectId, repo.owner, repo.name]);
 +			const parent = state.path.includes("/") ? state.path.slice(0, state.path.lastIndexOf("/")) : "";
 +			return (0, react_jsx_runtime.jsx)("div", { role: "dialog", "aria-label": "GitHub repository browser", style: { position: "fixed", inset: 0, zIndex: 2147483000, background: "rgba(0,0,0,0.55)", display: "flex", alignItems: "center", justifyContent: "center" }, onClick: onClose, children: (0, react_jsx_runtime.jsxs)("div", { onClick: (event) => event.stopPropagation(), style: { width: "min(900px, 90vw)", maxHeight: "82vh", overflow: "auto", background: "#0f172a", color: "#e2e8f0", border: "1px solid #334155", borderRadius: "10px", padding: "14px", font: "12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace" }, children: [
@@ -283,6 +296,7 @@ diff --git a/lib/client.js b/lib/client.js
 +					] }),
 +					(0, react_jsx_runtime.jsxs)("div", { style: { display: "flex", alignItems: "center", gap: "8px", marginBottom: "6px" }, children: [
 +						(0, react_jsx_runtime.jsx)("button", { type: "button", onClick: () => void saveToWorkspace(), disabled: file.truncated === true, children: "Save to workspace" }),
++						(0, react_jsx_runtime.jsx)("button", { type: "button", onClick: () => void createPullRequest(), disabled: file.truncated === true, children: "Create pull request" }),
 +						(0, react_jsx_runtime.jsx)("span", { role: "status", style: { opacity: 0.75 }, children: saveState })
 +					] }),
 +					file.truncated === true ? (0, react_jsx_runtime.jsx)("div", { style: { color: "#fcd34d", marginBottom: "6px" }, children: "File preview was truncated; saving is disabled." }) : null,
@@ -413,7 +427,7 @@ diff --git a/lib/client.js b/lib/client.js
  			const home = useHostInfo((info) => info.home);
  			const shortcuts = useShortcuts((rows) => rows);
  			const searchShortcut = shortcuts.find((row) => row.id === "session.search");
-@@ -3941,6 +4336,9 @@
+@@ -3941,6 +4350,9 @@
  			return (0, react_jsx_runtime.jsxs)("div", {
  				className: clsx(WorkspaceBrowser_module_css_default.root, !wide && WorkspaceBrowser_module_css_default.rail),
  				children: [

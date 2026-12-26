@@ -169,6 +169,32 @@ export function studioSessionIdFromAgentResult(result: McpCallResult): string | 
   return find(studioResultJson(result), 0)
 }
 
+/** Extract a short-lived GitHub token returned by Studio's repository token mint. */
+export function studioGitHubTokenFromResult(result: McpCallResult): string | undefined {
+  const find = (value: unknown, depth: number): string | undefined => {
+    if (depth > 5) return undefined
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        const found = find(item, depth + 1)
+        if (found !== undefined) return found
+      }
+      return undefined
+    }
+    if (!isRecord(value)) return undefined
+    for (const key of ['token', 'accessToken', 'githubToken']) {
+      if (typeof value[key] === 'string' && value[key] !== '') return value[key]
+    }
+    for (const key of ['data', 'result', 'credentials']) {
+      if (key in value) {
+        const found = find(value[key], depth + 1)
+        if (found !== undefined) return found
+      }
+    }
+    return undefined
+  }
+  return find(studioResultJson(result), 0)
+}
+
 /** One compact transcript page from a Studio chat Durable Object. */
 export function studioChatMessagesFromResult(result: McpCallResult): StudioChatMessagePage {
   const data = studioDataObject(result)

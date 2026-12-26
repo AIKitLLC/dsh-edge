@@ -179,6 +179,42 @@ export default {
           return jsonResponse({ error: error instanceof Error ? error.message : 'Could not read linked GitHub pull requests.' }, 502)
         }
       }
+      if (request.method === 'GET' && url.pathname === '/api/studio/github/access') {
+        const projectId = url.searchParams.get('projectId')
+        const owner = url.searchParams.get('owner')
+        const repo = url.searchParams.get('repo')
+        if (projectId === null || projectId === '' || owner === null || owner === '' || repo === null || repo === '') {
+          return jsonResponse({ error: 'projectId, owner and repo are required.' }, 400)
+        }
+        try {
+          const pending = instanceStub.probeStudioGitHubReadAccess(projectId, owner, repo) as Promise<{ ok: boolean; status: number; defaultBranch?: string }>
+          return jsonResponse(await pending)
+        } catch (error) {
+          return jsonResponse({ error: error instanceof Error ? error.message : 'Could not verify linked GitHub repository access.' }, 502)
+        }
+      }
+      if (request.method === 'POST' && url.pathname === '/api/studio/github/pull-request') {
+        try {
+          const body = await readJsonObject(request, 2_000_000)
+          const stringFields = ['projectId', 'owner', 'repo', 'path', 'content', 'title'] as const
+          if (stringFields.some(field => typeof body[field] !== 'string' || body[field] === '')) {
+            return jsonResponse({ error: 'projectId, owner, repo, path, content and title are required.' }, 400)
+          }
+          if (body.body !== undefined && typeof body.body !== 'string') return jsonResponse({ error: 'body must be a string.' }, 400)
+          const pending = instanceStub.createStudioGitHubPullRequest({
+            projectPublicId: body.projectId as string,
+            owner: body.owner as string,
+            repo: body.repo as string,
+            path: body.path as string,
+            content: body.content as string,
+            title: body.title as string,
+            ...(typeof body.body === 'string' ? { body: body.body } : {}),
+          }) as Promise<{ number: number; url: string; branch: string }>
+          return jsonResponse(await pending)
+        } catch (error) {
+          return jsonResponse({ error: error instanceof Error ? error.message : 'Could not create linked GitHub pull request.' }, 502)
+        }
+      }
       if (request.method === 'GET' && url.pathname === '/api/studio/session-status') {
         const sessionId = url.searchParams.get('sessionId')
         if (sessionId === null || sessionId === '') return jsonResponse({ error: 'sessionId is required.' }, 400)
