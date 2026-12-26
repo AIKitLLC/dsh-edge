@@ -54,7 +54,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /** Extract the JSON operation result from a Studio MCP tool result. */
 export function studioResultJson(result: McpCallResult): unknown {
-  if (result.isError === true) throw new Error('AI Kit Studio returned an MCP tool error.')
+  if (result.isError === true) {
+    const detail = result.content.flatMap(block => block.type === 'text' && typeof block.text === 'string' ? [block.text] : []).join(' ').slice(0, 300)
+    throw new Error('AI Kit Studio returned an MCP tool error.' + (detail === '' ? '' : ': ' + detail))
+  }
   if (result.structuredContent !== undefined) return result.structuredContent
   for (const block of result.content) {
     if (block.type !== 'text' || typeof block.text !== 'string') continue
