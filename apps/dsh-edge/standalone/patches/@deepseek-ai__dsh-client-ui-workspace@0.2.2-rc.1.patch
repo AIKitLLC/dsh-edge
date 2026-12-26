@@ -10,7 +10,7 @@ diff --git a/lib/client.js b/lib/client.js
  					},
  					...getTriggerProps(row.blank ? void 0 : {
  						kind: "session",
-@@ -3660,7 +3660,416 @@
+@@ -3660,7 +3660,459 @@
  		* @param props - composed slot props (shell owner share + store + injected actions).
  		* @returns the region element tree.
  		*/
@@ -85,6 +85,7 @@ diff --git a/lib/client.js b/lib/client.js
 +			const link = new URL(window.location.href);
 +			link.searchParams.set("session", sessionId);
 +			window.history.replaceState(null, "", link);
++			window.dispatchEvent(new Event("dsh-studio-session-change"));
 +			open(sessionId);
 +			const statusUrl = "/api/studio/session-status?sessionId=" + encodeURIComponent(sessionId);
 +			const loadStatus = () => fetch(statusUrl, { credentials: "same-origin" }).then(response => response.ok ? response.json() : null).catch(() => null);
@@ -409,6 +410,48 @@ diff --git a/lib/client.js b/lib/client.js
 +				]
 +			});
 +		}
++		function StudioChatReplyButton() {
++			const [sessionId, setSessionId] = react.useState(() => typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("session") : null);
++			const [isStudio, setIsStudio] = react.useState(false);
++			const [open, setOpen] = react.useState(false);
++			const [text, setText] = react.useState("");
++			const [status, setStatus] = react.useState("");
++			react.useEffect(() => {
++				let cancelled = false;
++				const refresh = () => {
++					const next = new URLSearchParams(window.location.search).get("session");
++					setSessionId(next); setOpen(false); setText(""); setStatus("");
++					if (next === null || next === "") { setIsStudio(false); return; }
++					fetch("/api/studio/session-status?sessionId=" + encodeURIComponent(next), { credentials: "same-origin" }).then((response) => response.ok ? response.json() : null).then((payload) => { if (!cancelled) setIsStudio(Boolean(payload && payload.studio)); }).catch(() => { if (!cancelled) setIsStudio(false); });
++				};
++				refresh();
++				window.addEventListener("dsh-studio-session-change", refresh);
++				window.addEventListener("popstate", refresh);
++				return () => { cancelled = true; window.removeEventListener("dsh-studio-session-change", refresh); window.removeEventListener("popstate", refresh); };
++			}, []);
++			if (!isStudio || sessionId === null) return null;
++			const send = async () => {
++				if (text.trim() === "") return;
++				setStatus("Sending…");
++				try {
++					const response = await fetch("/api/studio/chat-message", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId, content: text }) });
++					const payload = await response.json().catch(() => ({}));
++					if (!response.ok) throw new Error(payload.error || "Could not send message to Studio.");
++					setStatus("Sent to Studio"); setText("");
++				} catch (error) { setStatus(error instanceof Error ? error.message : "Could not send message to Studio."); }
++			};
++			return (0, react_jsx_runtime.jsxs)("div", { style: { position: "fixed", right: "16px", bottom: "16px", zIndex: 1000 }, children: [
++				(0, react_jsx_runtime.jsx)("button", { type: "button", onClick: () => setOpen((value) => !value), style: { padding: "8px 12px", borderRadius: "8px", border: "1px solid #475569", background: "#1e293b", color: "#e2e8f0", cursor: "pointer" }, children: open ? "Close Studio reply" : "Reply in Studio" }),
++				open ? (0, react_jsx_runtime.jsxs)("div", { style: { marginTop: "8px", width: "340px", background: "#0f172a", color: "#e2e8f0", border: "1px solid #334155", borderRadius: "10px", padding: "10px", display: "flex", flexDirection: "column", gap: "6px" }, children: [
++					(0, react_jsx_runtime.jsx)("div", { style: { fontSize: "12px", opacity: 0.75 }, children: "Send a message to the linked AI Kit Studio chat" }),
++					(0, react_jsx_runtime.jsx)("textarea", { value: text, onChange: (event) => setText(event.target.value), rows: 4, maxLength: 8000, style: { width: "100%", resize: "vertical", background: "#0b1220", color: "#e2e8f0", border: "1px solid #334155", borderRadius: "6px", padding: "6px" } }),
++					(0, react_jsx_runtime.jsxs)("div", { style: { display: "flex", alignItems: "center", gap: "8px" }, children: [
++						(0, react_jsx_runtime.jsx)("button", { type: "button", onClick: () => void send(), disabled: text.trim() === "" || status === "Sending…", children: "Send to Studio" }),
++						(0, react_jsx_runtime.jsx)("span", { role: "status", style: { fontSize: "11px", opacity: 0.8 }, children: status })
++					] })
++				] }) : null
++			] });
++		}
  		function WorkspaceBrowser({ wide, usePanelInfo, expandSidebar, useSessions, useSessionStatus, useRemoteAccess, useSessionAccess, useWorkspaceAccess, useWorkspaces, useStore, actions, startSession, open, requestSessionRename, notifyArchivedNotOpenable, renameWorkspace, useWorkspaceActionRequest, settleWorkspaceAction, deleteWorkspace, insertWorkspaceBefore, unarchiveSession, createWorkspace, searchSessions, searchResultLimit, useDirectoryFlow, useHostInfo, useShortcuts, useWorkspaceShortcuts, requestSearch, requestAddWorkspace, closeAddWorkspace, setDirectoryBusy, renderSlot, openSessionMenu, openWorkspaceMenu, useContextMenuTarget, useContextMenu, t }) {
 +			const deepLinkedSession = typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("session") : null;
 +			react.useEffect(() => {
@@ -427,13 +470,14 @@ diff --git a/lib/client.js b/lib/client.js
  			const home = useHostInfo((info) => info.home);
  			const shortcuts = useShortcuts((rows) => rows);
  			const searchShortcut = shortcuts.find((row) => row.id === "session.search");
-@@ -3941,6 +4350,9 @@
+@@ -3941,6 +4393,10 @@
  			return (0, react_jsx_runtime.jsxs)("div", {
  				className: clsx(WorkspaceBrowser_module_css_default.root, !wide && WorkspaceBrowser_module_css_default.rail),
  				children: [
 +					(0, react_jsx_runtime.jsx)(StudioOrgSwitcher, {
 +						wide
 +					}),
++					(0, react_jsx_runtime.jsx)(StudioChatReplyButton, {}),
  					(0, react_jsx_runtime.jsxs)("div", {
  						className: clsx(WorkspaceBrowser_module_css_default.sectionHeader, wide && searchSpacingMotionEnabled && WorkspaceBrowser_module_css_default.searchSpacingMotion),
  						children: [

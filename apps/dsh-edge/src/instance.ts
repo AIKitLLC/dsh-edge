@@ -950,6 +950,20 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     return { loaded: transcripts[sessionId]?.loaded === true }
   }
 
+  /** Send a user message to the Studio-backed chat for this DSH session. */
+  async sendStudioChatMessage(sessionId: string, content: string): Promise<Record<string, unknown>> {
+    await this.requireStudioConnector()
+    if (content.trim() === '' || content.length > 8_000) throw new Error('Message must be between 1 and 8000 characters.')
+    const transcripts = await this.ctx.storage.get<Record<string, { studioSessionId: string; loaded?: boolean }>>('dsh-edge:studio-transcript-map') ?? {}
+    const link = transcripts[sessionId]
+    if (link === undefined) throw new Error('This session is not linked to an AI Kit Studio chat.')
+    const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
+      tool: 'post_chat_sessions_sessionid_messages',
+      arguments: { sessionId: link.studioSessionId, body: { content, idempotencyKey: `dsh-edge-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}` } },
+    })
+    return studioResultJson(result) as Record<string, unknown>
+  }
+
   private async requireStudioConnector(): Promise<void> {
     const server = (await this.sessions.getMcpServers()).find(entry => entry.serverName === 'aikit-studio')
     if (server === undefined) {

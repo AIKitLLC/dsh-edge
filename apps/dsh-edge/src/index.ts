@@ -125,6 +125,18 @@ export default {
           return jsonResponse({ error: error instanceof Error ? error.message : 'Could not load Studio automations.' }, 502)
         }
       }
+      if (request.method === 'POST' && url.pathname === '/api/studio/chat-message') {
+        try {
+          const body = await readJsonObject(request, 32_000)
+          if (typeof body.sessionId !== 'string' || body.sessionId === '' || typeof body.content !== 'string') {
+            return jsonResponse({ error: 'sessionId and content are required.' }, 400)
+          }
+          const pending = instanceStub.sendStudioChatMessage(body.sessionId, body.content) as Promise<Record<string, unknown>>
+          return jsonResponse(await pending)
+        } catch (error) {
+          return jsonResponse({ error: error instanceof Error ? error.message : 'Could not send Studio chat message.' }, 502)
+        }
+      }
       const studioChatsRoute = /^\/api\/studio\/projects\/([A-Za-z0-9_-]{1,80})\/chats$/u.exec(url.pathname)
       if (request.method === 'GET' && studioChatsRoute !== null) {
         try {
