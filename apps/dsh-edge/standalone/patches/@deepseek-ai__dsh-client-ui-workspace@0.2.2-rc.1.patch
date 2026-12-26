@@ -10,7 +10,7 @@ diff --git a/lib/client.js b/lib/client.js
  					},
  					...getTriggerProps(row.blank ? void 0 : {
  						kind: "session",
-@@ -3660,7 +3660,304 @@
+@@ -3660,7 +3660,308 @@
  		* @param props - composed slot props (shell owner share + store + injected actions).
  		* @returns the region element tree.
  		*/
@@ -178,6 +178,7 @@ diff --git a/lib/client.js b/lib/client.js
 +			const [switching, setSwitching] = react.useState(false);
 +			const [agents, setAgents] = react.useState([]);
 +			const [selectedAgentKey, setSelectedAgentKey] = react.useState("");
++			const [agentsLoaded, setAgentsLoaded] = react.useState(false);
 +			react.useEffect(() => {
 +				let cancelled = false;
 +				fetch("/api/studio/orgs", { credentials: "same-origin" }).then(async (response) => {
@@ -203,6 +204,7 @@ diff --git a/lib/client.js b/lib/client.js
 +			}, [state.phase]);
 +			react.useEffect(() => {
 +				window.__DSH_STUDIO_NEW_CHAT_AGENT__ = null; setSelectedAgentKey("");
++				setAgentsLoaded(false);
 +				if (state.phase !== "ready" || state.activeOrgId === null) { setAgents([]); return; }
 +				let cancelled = false;
 +				(async () => {
@@ -224,8 +226,8 @@ diff --git a/lib/client.js b/lib/client.js
 +								}).filter((agent) => typeof agent.agentId === "string" && agent.agentId !== "");
 +							} catch (error) { return []; }
 +						}));
-+						if (!cancelled) setAgents(groups.flat());
-+					} catch (error) { if (!cancelled) setAgents([]); }
++						if (!cancelled) { setAgents(groups.flat()); setAgentsLoaded(true); }
++					} catch (error) { if (!cancelled) { setAgents([]); setAgentsLoaded(true); } }
 +				})();
 +				return () => { cancelled = true; };
 +			}, [state.phase, state.activeOrgId]);
@@ -249,8 +251,10 @@ diff --git a/lib/client.js b/lib/client.js
 +				}
 +			};
 +			return (0, react_jsx_runtime.jsxs)("div", {
++				"data-studio-switcher": "true",
 +				style: { margin: "4px 8px 8px", display: "flex", flexDirection: "column", gap: "4px" },
 +				children: [
++					(0, react_jsx_runtime.jsx)("div", { style: { fontSize: "15px", fontWeight: 600, letterSpacing: "0.01em" }, children: "AI Kit Studio" }),
 +					(0, react_jsx_runtime.jsx)("label", { htmlFor: "aikit-studio-org", style: { fontSize: "11px", opacity: 0.72 }, children: "Studio organization" }),
 +					(0, react_jsx_runtime.jsx)("select", {
 +						id: "aikit-studio-org", "aria-label": "Studio organization",
@@ -262,7 +266,7 @@ diff --git a/lib/client.js b/lib/client.js
 +							...state.orgs.map((org) => (0, react_jsx_runtime.jsx)("option", { value: String(org.id), children: org.name }, String(org.id)))
 +						]
 +					}),
-+					(0, react_jsx_runtime.jsx)("label", { htmlFor: "aikit-studio-agent", style: { fontSize: "11px", opacity: 0.72 }, children: "Studio agent for new chat" }),
++					(0, react_jsx_runtime.jsx)("label", { htmlFor: "aikit-studio-agent", style: { fontSize: "11px", opacity: 0.72 }, children: "New chat agent" }),
 +					(0, react_jsx_runtime.jsx)("select", {
 +						id: "aikit-studio-agent", "aria-label": "Studio agent for new chat",
 +						disabled: switching || state.phase !== "ready",
@@ -273,7 +277,7 @@ diff --git a/lib/client.js b/lib/client.js
 +							window.__DSH_STUDIO_NEW_CHAT_AGENT__ = picked ? { projectId: picked.projectId, agentId: picked.agentId, agentName: picked.agentName } : null;
 +						}, style: { width: "100%", fontSize: "12px", padding: "4px 6px" },
 +						children: [
-+							(0, react_jsx_runtime.jsx)("option", { value: "", children: agents.length === 0 ? "No Studio agents in this org" : "No agent selected (native New Session)" }),
++							(0, react_jsx_runtime.jsx)("option", { value: "", children: agents.length === 0 ? (agentsLoaded ? "No Studio agents found" : "Loading agents…") : "Select Studio agent…" }),
 +							...agents.map((agent) => (0, react_jsx_runtime.jsx)("option", { value: agent.key, children: (agent.isActive ? "" : "(inactive) ") + agent.agentName + " — " + agent.projectTitle }, agent.key))
 +						]
 +					}),
@@ -315,7 +319,7 @@ diff --git a/lib/client.js b/lib/client.js
  			const home = useHostInfo((info) => info.home);
  			const shortcuts = useShortcuts((rows) => rows);
  			const searchShortcut = shortcuts.find((row) => row.id === "session.search");
-@@ -3941,6 +4238,9 @@
+@@ -3941,6 +4242,9 @@
  			return (0, react_jsx_runtime.jsxs)("div", {
  				className: clsx(WorkspaceBrowser_module_css_default.root, !wide && WorkspaceBrowser_module_css_default.rail),
  				children: [
