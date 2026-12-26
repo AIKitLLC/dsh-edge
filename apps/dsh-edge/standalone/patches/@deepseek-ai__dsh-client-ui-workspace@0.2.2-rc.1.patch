@@ -10,7 +10,7 @@ diff --git a/lib/client.js b/lib/client.js
  					},
  					...getTriggerProps(row.blank ? void 0 : {
  						kind: "session",
-@@ -3660,7 +3660,537 @@
+@@ -3660,7 +3660,552 @@
  		* @param props - composed slot props (shell owner share + store + injected actions).
  		* @returns the region element tree.
  		*/
@@ -409,6 +409,20 @@ diff --git a/lib/client.js b/lib/client.js
 +					setState((previous) => ({ ...previous, error: error instanceof Error ? error.message : "Could not load Studio projects." }));
 +				}
 +			};
++			const newStudioChat = async () => {
++				const title = window.prompt("New Studio chat title", "New Studio chat");
++				if (title === null || title.trim() === "") return;
++				try {
++					const projectsResponse = await fetch("/api/studio/projects", { credentials: "same-origin" });
++					const projectsPayload = await projectsResponse.json().catch(() => ({}));
++					const projects = Array.isArray(projectsPayload.projects) ? projectsPayload.projects : [];
++					if (projects.length === 0) throw new Error("No Studio project available to anchor this chat.");
++					const response = await fetch("/api/studio/new-chat", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify({ projectId: projects[0].publicId, title: title.trim(), personal: true }) });
++					const payload = await response.json().catch(() => ({}));
++					if (!response.ok || typeof payload.sessionId !== "string") throw new Error(payload.error || "Could not start Studio chat.");
++					window.location.href = "/?session=" + encodeURIComponent(payload.sessionId);
++				} catch (error) { window.alert(error instanceof Error ? error.message : "Could not start Studio chat."); }
++			};
 +			return (0, react_jsx_runtime.jsxs)("div", {
 +				style: { margin: "4px 8px 8px", display: "flex", flexDirection: "column", gap: "4px" },
 +				children: [
@@ -425,6 +439,7 @@ diff --git a/lib/client.js b/lib/client.js
 +					}),
 +					switching ? (0, react_jsx_runtime.jsx)("span", { role: "status", style: { fontSize: "11px", opacity: 0.7 }, children: "Loading Studio projects…" }) : null,
 +					(0, react_jsx_runtime.jsx)("button", { type: "button", onClick: () => setAutomationsOpen(true), style: { fontSize: "11px", textAlign: "left", background: "transparent", border: 0, padding: 0, color: "#8eb4ff", cursor: "pointer" }, children: "Studio automations" }),
++					(0, react_jsx_runtime.jsx)("button", { type: "button", onClick: () => void newStudioChat(), style: { fontSize: "11px", textAlign: "left", background: "transparent", border: 0, padding: 0, color: "#8eb4ff", cursor: "pointer" }, children: "New Studio chat" }),
 +					repositories.length > 0 ? (0, react_jsx_runtime.jsxs)("details", {
 +						style: { fontSize: "11px", opacity: 0.9 },
 +						children: [
@@ -548,7 +563,7 @@ diff --git a/lib/client.js b/lib/client.js
  			const home = useHostInfo((info) => info.home);
  			const shortcuts = useShortcuts((rows) => rows);
  			const searchShortcut = shortcuts.find((row) => row.id === "session.search");
-@@ -3941,6 +4471,10 @@
+@@ -3941,6 +4486,10 @@
  			return (0, react_jsx_runtime.jsxs)("div", {
  				className: clsx(WorkspaceBrowser_module_css_default.root, !wide && WorkspaceBrowser_module_css_default.rail),
  				children: [
