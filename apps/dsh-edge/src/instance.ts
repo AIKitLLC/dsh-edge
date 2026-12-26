@@ -2972,6 +2972,15 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     if (messageTextByteLength(input.content.filter((part): part is Extract<ContentBlock, { type: 'text' }> => part.type === 'text')) > MAX_MESSAGE_TEXT_BYTES) {
       throw new EdgeHttpError(413, 'Prompt exceeds the message limit.')
     }
+    const studioTranscripts = await this.ctx.storage.get<Record<string, { studioSessionId: string; loaded?: boolean }>>('dsh-edge:studio-transcript-map') ?? {}
+    if (studioTranscripts[input.sessionId] !== undefined) {
+      const text = input.content.filter((part): part is Extract<ContentBlock, { type: 'text' }> => part.type === 'text').map(part => part.text).join('\n')
+      if (text.trim() !== '') {
+        await this.sendStudioChatMessage(input.sessionId, text)
+        this.ctx.waitUntil(this.waitForStudioReply(input.sessionId))
+        return
+      }
+    }
     if (input.mode === 'steer') {
       const key = JSON.stringify([input.sessionId, input.rpcId])
       const digest = input.contentDigest ?? JSON.stringify([input.content, input.clientTimeZone])
@@ -2995,6 +3004,19 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     }
     await this.enqueueMain(input.sessionId, input.content, input.rpcId, input.clientTimeZone, input.contentDigest)
     this.kickMain()
+  }
+
+  /** Keep a Studio-linked chat alive after a native prompt without needing a local LLM key. */
+  private async waitForStudioReply(sessionId: SessionId): Promise<void> {
+    for (let attempt = 0; attempt < 80; attempt += 1) {
+      await new Promise(resolve => setTimeout(resolve, 1500))
+      try {
+        const result = await this.syncStudioChatReply(sessionId)
+        if (result.synced > 0) return
+      } catch {
+        return
+      }
+    }
   }
 
   private async updateQueue(
