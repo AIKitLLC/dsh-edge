@@ -685,6 +685,19 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     return studioResultJson(result) as Record<string, unknown>
   }
 
+  /** Create a one-time Studio automation (used by the staging automation workflow). */
+  async createStudioSchedule(input: { title: string; prompt: string; executeAt: string }): Promise<Record<string, unknown>> {
+    await this.requireStudioConnector()
+    if (input.title.trim() === '' || input.title.length > 255) throw new Error('Automation title must be between 1 and 255 characters.')
+    if (input.prompt.trim() === '' || input.prompt.length > 2_000) throw new Error('Automation prompt must be between 1 and 2000 characters.')
+    if (input.executeAt.trim() === '' || Number.isNaN(Date.parse(input.executeAt))) throw new Error('executeAt must be a valid datetime.')
+    const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
+      tool: 'post_schedules_create',
+      arguments: { body: { title: input.title, prompt: input.prompt, notify: ['web'], frequency: 'once', executeAt: input.executeAt } },
+    })
+    return studioResultJson(result) as Record<string, unknown>
+  }
+
   /** Work items (and their thread chat identifiers) for a Studio project. */
   async listStudioWorkItems(projectPublicId: string): Promise<Record<string, unknown>> {
     await this.requireStudioConnector()

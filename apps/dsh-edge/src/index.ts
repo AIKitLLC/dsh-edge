@@ -125,6 +125,18 @@ export default {
           return jsonResponse({ error: error instanceof Error ? error.message : 'Could not load Studio automations.' }, 502)
         }
       }
+      if (request.method === 'POST' && url.pathname === '/api/studio/schedules/create') {
+        try {
+          const body = await readJsonObject(request, 32_000)
+          if (typeof body.title !== 'string' || typeof body.prompt !== 'string' || typeof body.executeAt !== 'string') {
+            return jsonResponse({ error: 'title, prompt and executeAt are required.' }, 400)
+          }
+          const pending = instanceStub.createStudioSchedule({ title: body.title, prompt: body.prompt, executeAt: body.executeAt }) as Promise<Record<string, unknown>>
+          return jsonResponse(await pending)
+        } catch (error) {
+          return jsonResponse({ error: error instanceof Error ? error.message : 'Could not create Studio automation.' }, 502)
+        }
+      }
       if (request.method === 'GET' && url.pathname === '/api/studio/work-items') {
         const project = url.searchParams.get('project')
         if (project === null || project === '') return jsonResponse({ error: 'project is required.' }, 400)
