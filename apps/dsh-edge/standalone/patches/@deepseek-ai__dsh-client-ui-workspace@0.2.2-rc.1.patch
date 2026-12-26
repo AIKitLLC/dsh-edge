@@ -10,7 +10,7 @@ diff --git a/lib/client.js b/lib/client.js
  					},
  					...getTriggerProps(row.blank ? void 0 : {
  						kind: "session",
-@@ -3660,7 +3660,468 @@
+@@ -3660,7 +3660,498 @@
  		* @param props - composed slot props (shell owner share + store + injected actions).
  		* @returns the region element tree.
  		*/
@@ -173,6 +173,33 @@ diff --git a/lib/client.js b/lib/client.js
 +				void syncStudioChatPages(projects, chats);
 +			} catch (error) { console.warn("dsh-edge: Studio browser cache failed", error instanceof Error ? error.message : String(error)); }
 +		}
++		function StudioAutomationsBrowser({ onClose }) {
++			const [state, setState] = react.useState({ loading: true, error: "", items: [] });
++			const load = async () => {
++				setState({ loading: true, error: "", items: [] });
++				try {
++					const response = await fetch("/api/studio/schedules", { credentials: "same-origin" });
++					const payload = await response.json().catch(() => ({}));
++					if (!response.ok) throw new Error(payload.error || "Could not load Studio automations.");
++					setState({ loading: false, error: "", items: Array.isArray(payload.data) ? payload.data : [] });
++				} catch (error) { setState({ loading: false, error: error instanceof Error ? error.message : "Could not load Studio automations.", items: [] }); }
++			};
++			react.useEffect(() => { void load(); }, []);
++			return (0, react_jsx_runtime.jsx)("div", { role: "dialog", "aria-label": "Studio automations", style: { position: "fixed", inset: 0, zIndex: 2147483000, background: "rgba(0,0,0,0.55)", display: "flex", alignItems: "center", justifyContent: "center" }, onClick: onClose, children: (0, react_jsx_runtime.jsxs)("div", { onClick: (event) => event.stopPropagation(), style: { width: "min(760px, 90vw)", maxHeight: "80vh", overflow: "auto", background: "#0f172a", color: "#e2e8f0", border: "1px solid #334155", borderRadius: "10px", padding: "14px", font: "12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace" }, children: [
++				(0, react_jsx_runtime.jsxs)("div", { style: { display: "flex", alignItems: "center", gap: "8px", marginBottom: "10px" }, children: [
++					(0, react_jsx_runtime.jsx)("strong", { children: "Studio automations" }),
++					(0, react_jsx_runtime.jsx)("span", { style: { opacity: 0.65 }, children: "AI Kit Studio Schedules" }),
++					(0, react_jsx_runtime.jsx)("span", { style: { flex: 1 } }),
++					(0, react_jsx_runtime.jsx)("button", { type: "button", onClick: onClose, children: "Close" })
++				] }),
++				state.error ? (0, react_jsx_runtime.jsx)("div", { role: "alert", style: { color: "#fca5a5", marginBottom: "8px" }, children: state.error }) : null,
++				state.loading ? (0, react_jsx_runtime.jsx)("div", { children: "Loading Studio automations…" }) : state.items.length === 0 ? (0, react_jsx_runtime.jsx)("div", { style: { opacity: 0.7 }, children: "No Studio automations found." }) : (0, react_jsx_runtime.jsx)("div", { style: { display: "flex", flexDirection: "column", gap: "8px" }, children: state.items.map((item, index) => (0, react_jsx_runtime.jsxs)("div", { style: { border: "1px solid #334155", borderRadius: "6px", padding: "8px" }, children: [
++					(0, react_jsx_runtime.jsx)("strong", { children: String(item.title || item.name || ("Automation " + String(item.id || index + 1))) }),
++					(0, react_jsx_runtime.jsx)("div", { style: { opacity: 0.75 }, children: [item.status, item.enabled === false ? "disabled" : "", item.frequency, item.cron, item.nextRunAt ? "next " + item.nextRunAt : ""].filter(Boolean).join(" · ") }),
++					(0, react_jsx_runtime.jsx)("div", { children: String(item.description || item.prompt || "") })
++				] }, String(item.id || index))) })
++			] }) });
++		}
 +		function StudioPullsBrowser({ repo, onClose }) {
 +			const [state, setState] = react.useState({ loading: true, error: "", items: [] });
 +			const [active, setActive] = react.useState(null);
@@ -317,6 +344,7 @@ diff --git a/lib/client.js b/lib/client.js
 +			const [repositories, setRepositories] = react.useState([]);
 +			const [browserRepo, setBrowserRepo] = react.useState(null);
 +			const [pullsRepo, setPullsRepo] = react.useState(null);
++			const [automationsOpen, setAutomationsOpen] = react.useState(false);
 +			react.useEffect(() => {
 +				let cancelled = false;
 +				fetch("/api/studio/orgs", { credentials: "same-origin" }).then(async (response) => {
@@ -394,6 +422,7 @@ diff --git a/lib/client.js b/lib/client.js
 +						]
 +					}),
 +					switching ? (0, react_jsx_runtime.jsx)("span", { role: "status", style: { fontSize: "11px", opacity: 0.7 }, children: "Loading Studio projects…" }) : null,
++					(0, react_jsx_runtime.jsx)("button", { type: "button", onClick: () => setAutomationsOpen(true), style: { fontSize: "11px", textAlign: "left", background: "transparent", border: 0, padding: 0, color: "#8eb4ff", cursor: "pointer" }, children: "Studio automations" }),
 +					repositories.length > 0 ? (0, react_jsx_runtime.jsxs)("details", {
 +						style: { fontSize: "11px", opacity: 0.9 },
 +						children: [
@@ -406,6 +435,7 @@ diff --git a/lib/client.js b/lib/client.js
 +					}) : null,
 +					browserRepo !== null ? (0, react_jsx_runtime.jsx)(StudioRepoBrowser, { repo: browserRepo, onClose: () => setBrowserRepo(null) }) : null,
 +					pullsRepo !== null ? (0, react_jsx_runtime.jsx)(StudioPullsBrowser, { repo: pullsRepo, onClose: () => setPullsRepo(null) }) : null,
++					automationsOpen ? (0, react_jsx_runtime.jsx)(StudioAutomationsBrowser, { onClose: () => setAutomationsOpen(false) }) : null,
 +					state.error ? (0, react_jsx_runtime.jsxs)("div", { role: "alert", style: { fontSize: "11px", color: "#e07979", display: "flex", flexDirection: "column", gap: "3px" }, children: [(0, react_jsx_runtime.jsx)("span", { children: state.error }), (0, react_jsx_runtime.jsx)("a", { href: "/api/auth/mcp/start", style: { color: "#8eb4ff", textDecoration: "underline" }, children: "Reconnect AI Kit Studio" })] }) : null
 +				]
 +			});
@@ -479,7 +509,7 @@ diff --git a/lib/client.js b/lib/client.js
  			const home = useHostInfo((info) => info.home);
  			const shortcuts = useShortcuts((rows) => rows);
  			const searchShortcut = shortcuts.find((row) => row.id === "session.search");
-@@ -3941,6 +4402,10 @@
+@@ -3941,6 +4432,10 @@
  			return (0, react_jsx_runtime.jsxs)("div", {
  				className: clsx(WorkspaceBrowser_module_css_default.root, !wide && WorkspaceBrowser_module_css_default.rail),
  				children: [
