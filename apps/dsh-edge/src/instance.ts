@@ -1014,11 +1014,12 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
       tool: 'post_chat_sessions_sessionid_messages',
       arguments: { sessionId: link.studioSessionId, body: { content, idempotencyKey: `dsh-edge-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}` } },
     })
+    const resultJson = studioResultJson(result) as Record<string, unknown>
     const counts = await this.ctx.storage.get<Record<string, number>>('dsh-edge:studio-imported-count') ?? {}
     counts[sessionId] = before.length + 1
     await this.ctx.storage.put('dsh-edge:studio-imported-count', counts)
     await this.sessions.importStudioMessages(SessionId(sessionId), [{ role: 'user', content }])
-    return studioResultJson(result) as Record<string, unknown>
+    return resultJson
   }
 
   /** Append any Studio messages produced after the last native import. */
@@ -1035,7 +1036,12 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
       await this.ctx.storage.put('dsh-edge:studio-imported-count', counts)
       return { synced: 0, total: messages.length, pending: true }
     }
-    if (messages.length <= count) return { synced: 0, total: messages.length, pending: true }
+    if (messages.length < count) {
+      counts[sessionId] = messages.length
+      await this.ctx.storage.put('dsh-edge:studio-imported-count', counts)
+      return { synced: 0, total: messages.length, pending: true }
+    }
+    if (messages.length === count) return { synced: 0, total: messages.length, pending: true }
     const fresh = messages.slice(count).filter(message => message.role === 'user' || message.role === 'assistant')
     if (fresh.length > 0) await this.sessions.importStudioMessages(SessionId(sessionId), fresh)
     counts[sessionId] = messages.length
