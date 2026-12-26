@@ -10,7 +10,7 @@ diff --git a/lib/client.js b/lib/client.js
  					},
  					...getTriggerProps(row.blank ? void 0 : {
  						kind: "session",
-@@ -3660,7 +3660,529 @@
+@@ -3660,7 +3660,537 @@
  		* @param props - composed slot props (shell owner share + store + injected actions).
  		* @returns the region element tree.
  		*/
@@ -501,7 +501,15 @@ diff --git a/lib/client.js b/lib/client.js
 +					const response = await fetch("/api/studio/chat-edit", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId, messageId: message.id, content: next }) });
 +					const payload = await response.json().catch(() => ({}));
 +					if (!response.ok) throw new Error(payload.error || "Could not edit Studio message.");
-+					setEditStatus("Edit sent to Studio");
++					setEditStatus("Edit sent; waiting for Studio reply…");
++					for (let attempt = 0; attempt < 45; attempt += 1) {
++						await new Promise((resolve) => window.setTimeout(resolve, 1500));
++						const syncResponse = await fetch("/api/studio/chat-sync", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId }) });
++						const syncPayload = await syncResponse.json().catch(() => ({}));
++						if (!syncResponse.ok) throw new Error(syncPayload.error || "Could not sync Studio reply.");
++						if (Number(syncPayload.synced) > 0) { setEditStatus("Edited message synced"); return; }
++					}
++					setEditStatus("Edit sent; reply not synced yet");
 +				} catch (error) { setEditStatus(error instanceof Error ? error.message : "Could not edit Studio message."); }
 +			};
 +
@@ -540,7 +548,7 @@ diff --git a/lib/client.js b/lib/client.js
  			const home = useHostInfo((info) => info.home);
  			const shortcuts = useShortcuts((rows) => rows);
  			const searchShortcut = shortcuts.find((row) => row.id === "session.search");
-@@ -3941,6 +4463,10 @@
+@@ -3941,6 +4471,10 @@
  			return (0, react_jsx_runtime.jsxs)("div", {
  				className: clsx(WorkspaceBrowser_module_css_default.root, !wide && WorkspaceBrowser_module_css_default.rail),
  				children: [

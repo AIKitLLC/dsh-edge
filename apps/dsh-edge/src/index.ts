@@ -205,7 +205,7 @@ export default {
           if (typeof body.projectId !== 'string' || typeof body.title !== 'string') {
             return jsonResponse({ error: 'projectId and title are required.' }, 400)
           }
-          const pending = instanceStub.startStudioChat(body.projectId, body.title) as Promise<{ sessionId: string; studioSessionId: string }>
+          const pending = instanceStub.startStudioChat(body.projectId, body.title, body.personal === true) as Promise<{ sessionId: string; studioSessionId: string }>
           return jsonResponse(await pending)
         } catch (error) {
           return jsonResponse({ error: error instanceof Error ? error.message : 'Could not start Studio chat.' }, 502)

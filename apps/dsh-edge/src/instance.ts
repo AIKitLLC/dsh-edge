@@ -764,12 +764,12 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
   }
 
   /** Create a Studio chat session and a linked native DSH session in the project's workspace. */
-  async startStudioChat(projectPublicId: string, title: string): Promise<{ sessionId: SessionId; studioSessionId: string }> {
+  async startStudioChat(projectPublicId: string, title: string, personal = false): Promise<{ sessionId: SessionId; studioSessionId: string }> {
     await this.requireStudioConnector()
     if (!/^[A-Za-z0-9_-]{1,80}$/u.test(projectPublicId)) throw new Error('Invalid Studio project id.')
     if (title.trim() === '' || title.length > 200) throw new Error('Chat title must be between 1 and 200 characters.')
     const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
-      tool: 'post_chat_sessions', arguments: { body: { title, type: 'chat', projectId: projectPublicId } },
+      tool: 'post_chat_sessions', arguments: { body: { title, type: 'chat', ...(personal ? {} : { projectId: projectPublicId }) } },
     })
     const studioSessionId = studioSessionIdFromAgentResult(result)
     if (studioSessionId === undefined) throw new Error('Studio did not return the new chat session id.')
@@ -1117,7 +1117,11 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
       tool: 'post_chat_sessions_sessionid_edit_message',
       arguments: { sessionId: link.studioSessionId, body: { editedMessageId: messageId, newContent, mode } },
     })
-    return studioResultJson(result) as Record<string, unknown>
+    if (result.isError === true) return studioResultJson(result) as never
+    try {
+      const value = studioResultJson(result)
+      return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : { ok: true, value }
+    } catch { return { ok: true } }
   }
 
   private async requireStudioConnector(): Promise<void> {
