@@ -2042,7 +2042,7 @@ export class EdgeSessionStore {
       session.append('turn/end', { turn: 0, reason: { kind: 'completed' } })
       await sessions.flush(session)
     } finally {
-      await handle.dispose().catch(() => undefined)
+      await this.disposeResidentAgent(sessionId).catch(() => undefined)
     }
   }
 
@@ -2097,7 +2097,7 @@ export class EdgeSessionStore {
       if (open) session.append('turn/end', { turn, reason: { kind: 'completed' } })
       await sessions.flush(session)
     } finally {
-      await handle.dispose().catch(() => undefined)
+      await this.disposeResidentAgent(sessionId).catch(() => undefined)
     }
   }
 

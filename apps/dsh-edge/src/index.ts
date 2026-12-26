@@ -199,6 +199,18 @@ export default {
           return jsonResponse({ error: error instanceof Error ? error.message : 'Could not create Studio chat.' }, 502)
         }
       }
+      if (request.method === 'POST' && url.pathname === '/api/studio/new-chat') {
+        try {
+          const body = await readJsonObject(request, 32_000)
+          if (typeof body.projectId !== 'string' || typeof body.title !== 'string') {
+            return jsonResponse({ error: 'projectId and title are required.' }, 400)
+          }
+          const pending = instanceStub.startStudioChat(body.projectId, body.title) as Promise<{ sessionId: string; studioSessionId: string }>
+          return jsonResponse(await pending)
+        } catch (error) {
+          return jsonResponse({ error: error instanceof Error ? error.message : 'Could not start Studio chat.' }, 502)
+        }
+      }
       if (request.method === 'POST' && url.pathname === '/api/studio/chat-sync') {
         try {
           const body = await readJsonObject(request, 32_000)

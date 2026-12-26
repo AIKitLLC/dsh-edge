@@ -748,6 +748,27 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     return studioResultJson(result) as Record<string, unknown>
   }
 
+  /** Create a Studio chat session and a linked native DSH session in the project's workspace. */
+  async startStudioChat(projectPublicId: string, title: string): Promise<{ sessionId: SessionId; studioSessionId: string }> {
+    await this.requireStudioConnector()
+    if (!/^[A-Za-z0-9_-]{1,80}$/u.test(projectPublicId)) throw new Error('Invalid Studio project id.')
+    if (title.trim() === '' || title.length > 200) throw new Error('Chat title must be between 1 and 200 characters.')
+    const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
+      tool: 'post_chat_sessions', arguments: { body: { title, type: 'chat', projectId: projectPublicId } },
+    })
+    const studioSessionId = studioSessionIdFromAgentResult(result)
+    if (studioSessionId === undefined) throw new Error('Studio did not return the new chat session id.')
+    const path = studioProjectWorkspacePath(projectPublicId)
+    const registry = await this.sessions.workspaceRegistry()
+    const entity = await registry.resolveByPath(path) ?? await registry.create(path)
+    const created = await this.sessions.createSession({ title, cwd: path, imported: true })
+    await entity.attachSession(created.id)
+    const transcripts = await this.ctx.storage.get<Record<string, { studioSessionId: string; loaded?: boolean }>>('dsh-edge:studio-transcript-map') ?? {}
+    transcripts[created.id] = { studioSessionId, loaded: false }
+    await this.ctx.storage.put('dsh-edge:studio-transcript-map', transcripts)
+    return { sessionId: created.id, studioSessionId }
+  }
+
   /** List one folder of a GitHub repo linked to a Studio project (editor repository context). */
   async listStudioGitHubRepositoryTree(projectPublicId: string, owner: string, repo: string, path: string, ref?: string): Promise<Record<string, unknown>> {
     await this.requireStudioConnector()
