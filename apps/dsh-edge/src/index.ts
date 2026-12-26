@@ -281,6 +281,16 @@ export default {
           return jsonResponse({ error: error instanceof Error ? error.message : 'Could not edit Studio chat message.' }, 502)
         }
       }
+      if (request.method === 'POST' && url.pathname === '/api/studio/archive-session') {
+        try {
+          const body = await readJsonObject(request, 32_000)
+          if (typeof body.sessionId !== 'string' || body.sessionId === '') return jsonResponse({ error: 'sessionId is required.' }, 400)
+          const pending = instanceStub.archiveStudioSession(body.sessionId) as Promise<{ studioArchived: boolean; dshArchived: boolean }>
+          return jsonResponse(await pending)
+        } catch (error) {
+          return jsonResponse({ error: error instanceof Error ? error.message : 'Could not archive Studio session.' }, 502)
+        }
+      }
       const studioChatsRoute = /^\/api\/studio\/projects\/([A-Za-z0-9_-]{1,80})\/chats$/u.exec(url.pathname)
       if (request.method === 'GET' && studioChatsRoute !== null) {
         try {

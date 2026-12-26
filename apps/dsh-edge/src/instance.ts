@@ -1021,6 +1021,24 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     return /Chat session not found/i.test(message)
   }
 
+  /** Archive a test/broken Studio-linked session on both Studio and DSH. */
+  async archiveStudioSession(sessionId: string): Promise<{ studioArchived: boolean; dshArchived: boolean }> {
+    const transcripts = await this.ctx.storage.get<Record<string, { studioSessionId: string; loaded?: boolean }>>('dsh-edge:studio-transcript-map') ?? {}
+    const link = transcripts[sessionId]
+    let studioArchived = false
+    if (link !== undefined) {
+      const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
+        tool: 'put_chat_sessions_sessionid_archive', arguments: { sessionId: link.studioSessionId },
+      })
+      if (result.isError === true) return studioResultJson(result) as never
+      studioArchived = true
+      delete transcripts[sessionId]
+      await this.ctx.storage.put('dsh-edge:studio-transcript-map', transcripts)
+    }
+    await this.archiveSession(SessionId(sessionId))
+    return { studioArchived, dshArchived: true }
+  }
+
   /** Remove a stale transcript link and remember why this session can no longer use Studio message APIs. */
   private async dropStudioTranscriptLink(sessionId: string, reason: string): Promise<void> {
     const transcripts = await this.ctx.storage.get<Record<string, { studioSessionId: string; loaded?: boolean }>>('dsh-edge:studio-transcript-map') ?? {}
