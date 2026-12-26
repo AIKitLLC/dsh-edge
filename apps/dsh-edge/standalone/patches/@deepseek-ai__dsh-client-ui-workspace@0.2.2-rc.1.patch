@@ -10,7 +10,7 @@ diff --git a/lib/client.js b/lib/client.js
  					},
  					...getTriggerProps(row.blank ? void 0 : {
  						kind: "session",
-@@ -3660,7 +3660,327 @@
+@@ -3660,7 +3660,347 @@
  		* @param props - composed slot props (shell owner share + store + injected actions).
  		* @returns the region element tree.
  		*/
@@ -175,6 +175,8 @@ diff --git a/lib/client.js b/lib/client.js
 +		function StudioRepoBrowser({ repo, onClose }) {
 +			const [state, setState] = react.useState({ path: "", entries: [], loading: true, error: "" });
 +			const [file, setFile] = react.useState(null);
++			const [draft, setDraft] = react.useState("");
++			const [saveState, setSaveState] = react.useState("");
 +			const loadTree = async (path) => {
 +				setFile(null); setState({ path, entries: [], loading: true, error: "" });
 +				try {
@@ -194,8 +196,21 @@ diff --git a/lib/client.js b/lib/client.js
 +					const payload = await response.json().catch(() => ({}));
 +					if (!response.ok) throw new Error(payload.error || "Could not read repository file.");
 +					setFile({ path: payload.path || path, content: typeof payload.content === "string" ? payload.content : "", size: payload.size, truncated: payload.truncated === true });
++					const content = typeof payload.content === "string" ? payload.content : "";
++					setDraft(content); setSaveState("");
 +					setState((previous) => ({ ...previous, loading: false }));
 +				} catch (error) { setState((previous) => ({ ...previous, loading: false, error: error instanceof Error ? error.message : "Could not read repository file." })); }
++			};
++			const saveToWorkspace = async () => {
++				if (file === null) return;
++				const targetPath = "/workspace/studio/" + repo.projectId + "/github/" + repo.owner + "/" + repo.name + "/" + file.path;
++				setSaveState("Saving…");
++				try {
++					const response = await fetch("/api/workspace/file?path=" + encodeURIComponent(targetPath), { method: "PUT", credentials: "same-origin", headers: { "content-type": "text/plain; charset=utf-8" }, body: draft });
++					const payload = await response.json().catch(() => ({}));
++					if (!response.ok) throw new Error(payload.error || "Could not save file to workspace.");
++					setSaveState("Saved to workspace: " + targetPath);
++				} catch (error) { setSaveState(error instanceof Error ? error.message : "Could not save file to workspace."); }
 +			};
 +			react.useEffect(() => { void loadTree(""); }, [repo.projectId, repo.owner, repo.name]);
 +			const parent = state.path.includes("/") ? state.path.slice(0, state.path.lastIndexOf("/")) : "";
@@ -213,7 +228,12 @@ diff --git a/lib/client.js b/lib/client.js
 +						(0, react_jsx_runtime.jsx)("span", { children: file.path }),
 +						(0, react_jsx_runtime.jsx)("span", { style: { opacity: 0.65 }, children: file.size === undefined ? "" : String(file.size) + " bytes" })
 +					] }),
-+					(0, react_jsx_runtime.jsx)("pre", { style: { whiteSpace: "pre-wrap", wordBreak: "break-word", margin: 0 }, children: file.content })
++					(0, react_jsx_runtime.jsxs)("div", { style: { display: "flex", alignItems: "center", gap: "8px", marginBottom: "6px" }, children: [
++						(0, react_jsx_runtime.jsx)("button", { type: "button", onClick: () => void saveToWorkspace(), disabled: file.truncated === true, children: "Save to workspace" }),
++						(0, react_jsx_runtime.jsx)("span", { role: "status", style: { opacity: 0.75 }, children: saveState })
++					] }),
++					file.truncated === true ? (0, react_jsx_runtime.jsx)("div", { style: { color: "#fcd34d", marginBottom: "6px" }, children: "File preview was truncated; saving is disabled." }) : null,
++					(0, react_jsx_runtime.jsx)("textarea", { value: draft, onChange: (event) => setDraft(event.target.value), spellCheck: false, style: { width: "100%", minHeight: "320px", whiteSpace: "pre-wrap", background: "#0b1220", color: "#e2e8f0", border: "1px solid #334155", borderRadius: "6px", padding: "8px", font: "12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace" } })
 +				] }) : (0, react_jsx_runtime.jsxs)("div", { children: [
 +					(0, react_jsx_runtime.jsxs)("div", { style: { display: "flex", alignItems: "center", gap: "8px", marginBottom: "6px" }, children: [
 +						state.path !== "" ? (0, react_jsx_runtime.jsx)("button", { type: "button", onClick: () => void loadTree(parent), children: "Up" }) : null,
@@ -338,7 +358,7 @@ diff --git a/lib/client.js b/lib/client.js
  			const home = useHostInfo((info) => info.home);
  			const shortcuts = useShortcuts((rows) => rows);
  			const searchShortcut = shortcuts.find((row) => row.id === "session.search");
-@@ -3941,6 +4261,9 @@
+@@ -3941,6 +4281,9 @@
  			return (0, react_jsx_runtime.jsxs)("div", {
  				className: clsx(WorkspaceBrowser_module_css_default.root, !wide && WorkspaceBrowser_module_css_default.rail),
  				children: [
