@@ -685,17 +685,63 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     return studioResultJson(result) as Record<string, unknown>
   }
 
-  /** Create a one-time Studio automation (used by the staging automation workflow). */
-  async createStudioSchedule(input: { title: string; prompt: string; executeAt: string }): Promise<Record<string, unknown>> {
+  /** Create a Studio automation with a supported frequency. */
+  async createStudioSchedule(input: {
+    title: string; prompt: string; frequency?: string; executeAt?: string; timeUtc?: string
+    dayOfWeek?: number; dayOfMonth?: number; monthOfYear?: number
+  }): Promise<Record<string, unknown>> {
     await this.requireStudioConnector()
     if (input.title.trim() === '' || input.title.length > 255) throw new Error('Automation title must be between 1 and 255 characters.')
     if (input.prompt.trim() === '' || input.prompt.length > 2_000) throw new Error('Automation prompt must be between 1 and 2000 characters.')
-    if (input.executeAt.trim() === '' || Number.isNaN(Date.parse(input.executeAt))) throw new Error('executeAt must be a valid datetime.')
-    const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
-      tool: 'post_schedules_create',
-      arguments: { body: { title: input.title, prompt: input.prompt, notify: ['web'], frequency: 'once', executeAt: input.executeAt } },
-    })
+    const frequency = input.frequency ?? 'once'
+    const allowed = new Set(['once', 'daily', 'weekly', 'monthly', 'yearly', 'every_1h', 'every_2h', 'every_3h', 'every_4h', 'every_6h', 'every_8h', 'every_12h'])
+    if (!allowed.has(frequency)) throw new Error('Unsupported automation frequency.')
+    const body: Record<string, unknown> = { title: input.title, prompt: input.prompt, notify: ['web'], frequency }
+    if (frequency === 'once') {
+      if (input.executeAt === undefined || Number.isNaN(Date.parse(input.executeAt))) throw new Error('executeAt must be a valid datetime.')
+      body.executeAt = input.executeAt
+    } else {
+      if (input.timeUtc === undefined || !/^([01]\d|2[0-3]):[0-5]\d$/u.test(input.timeUtc)) throw new Error('timeUtc must be HH:MM.')
+      body.timeUtc = input.timeUtc
+      if (frequency === 'weekly') {
+        if (!Number.isSafeInteger(input.dayOfWeek) || input.dayOfWeek! < 0 || input.dayOfWeek! > 6) throw new Error('dayOfWeek must be 0..6.')
+        body.dayOfWeek = input.dayOfWeek
+      }
+      if (frequency === 'monthly' || frequency === 'yearly') {
+        if (!Number.isSafeInteger(input.dayOfMonth) || input.dayOfMonth! < 1 || input.dayOfMonth! > 31) throw new Error('dayOfMonth must be 1..31.')
+        body.dayOfMonth = input.dayOfMonth
+      }
+      if (frequency === 'yearly') {
+        if (!Number.isSafeInteger(input.monthOfYear) || input.monthOfYear! < 1 || input.monthOfYear! > 12) throw new Error('monthOfYear must be 1..12.')
+        body.monthOfYear = input.monthOfYear
+      }
+    }
+    const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', { tool: 'post_schedules_create', arguments: { body } })
     return studioResultJson(result) as Record<string, unknown>
+  }
+
+  /** Update mutable fields of a Studio automation (title/prompt/isActive). */
+  async updateStudioSchedule(id: number, patch: { title?: string; prompt?: string; isActive?: boolean }): Promise<Record<string, unknown>> {
+    await this.requireStudioConnector()
+    if (!Number.isSafeInteger(id) || id <= 0) throw new Error('Invalid Studio automation id.')
+    const body: Record<string, unknown> = {}
+    if (patch.title !== undefined) {
+      if (patch.title.trim() === '' || patch.title.length > 255) throw new Error('Automation title must be between 1 and 255 characters.')
+      body.title = patch.title
+    }
+    if (patch.prompt !== undefined) {
+      if (patch.prompt.trim() === '' || patch.prompt.length > 2_000) throw new Error('Automation prompt must be between 1 and 2000 characters.')
+      body.prompt = patch.prompt
+    }
+    if (patch.isActive !== undefined) body.isActive = patch.isActive
+    if (Object.keys(body).length === 0) throw new Error('No automation fields to update.')
+    if (body.isActive !== undefined) body.reason = 'user_request'
+    const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', { tool: 'put_schedules_id', arguments: { id, body } })
+    if (result.isError === true) return studioResultJson(result) as never
+    try {
+      const value = studioResultJson(result)
+      return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : { ok: true, value }
+    } catch { return { ok: true } }
   }
 
   /** Run a Studio automation immediately for testing. */

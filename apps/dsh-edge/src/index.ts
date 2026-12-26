@@ -128,13 +128,38 @@ export default {
       if (request.method === 'POST' && url.pathname === '/api/studio/schedules/create') {
         try {
           const body = await readJsonObject(request, 32_000)
-          if (typeof body.title !== 'string' || typeof body.prompt !== 'string' || typeof body.executeAt !== 'string') {
-            return jsonResponse({ error: 'title, prompt and executeAt are required.' }, 400)
+          if (typeof body.title !== 'string' || typeof body.prompt !== 'string') {
+            return jsonResponse({ error: 'title and prompt are required.' }, 400)
           }
-          const pending = instanceStub.createStudioSchedule({ title: body.title, prompt: body.prompt, executeAt: body.executeAt }) as Promise<Record<string, unknown>>
+          const pending = instanceStub.createStudioSchedule({
+            title: body.title, prompt: body.prompt,
+            ...(typeof body.frequency === 'string' ? { frequency: body.frequency } : {}),
+            ...(typeof body.executeAt === 'string' ? { executeAt: body.executeAt } : {}),
+            ...(typeof body.timeUtc === 'string' ? { timeUtc: body.timeUtc } : {}),
+            ...(typeof body.dayOfWeek === 'number' ? { dayOfWeek: body.dayOfWeek } : {}),
+            ...(typeof body.dayOfMonth === 'number' ? { dayOfMonth: body.dayOfMonth } : {}),
+            ...(typeof body.monthOfYear === 'number' ? { monthOfYear: body.monthOfYear } : {}),
+          }) as Promise<Record<string, unknown>>
           return jsonResponse(await pending)
         } catch (error) {
           return jsonResponse({ error: error instanceof Error ? error.message : 'Could not create Studio automation.' }, 502)
+        }
+      }
+      if (request.method === 'POST' && url.pathname === '/api/studio/schedules/update') {
+        try {
+          const body = await readJsonObject(request, 32_000)
+          if (typeof body.id !== 'number' || !Number.isSafeInteger(body.id) || body.id <= 0) return jsonResponse({ error: 'A positive automation id is required.' }, 400)
+          if (body.title !== undefined && typeof body.title !== 'string') return jsonResponse({ error: 'title must be a string.' }, 400)
+          if (body.prompt !== undefined && typeof body.prompt !== 'string') return jsonResponse({ error: 'prompt must be a string.' }, 400)
+          if (body.isActive !== undefined && typeof body.isActive !== 'boolean') return jsonResponse({ error: 'isActive must be a boolean.' }, 400)
+          const pending = instanceStub.updateStudioSchedule(body.id, {
+            ...(typeof body.title === 'string' ? { title: body.title } : {}),
+            ...(typeof body.prompt === 'string' ? { prompt: body.prompt } : {}),
+            ...(typeof body.isActive === 'boolean' ? { isActive: body.isActive } : {}),
+          }) as Promise<Record<string, unknown>>
+          return jsonResponse(await pending)
+        } catch (error) {
+          return jsonResponse({ error: error instanceof Error ? error.message : 'Could not update Studio automation.' }, 502)
         }
       }
       if (request.method === 'POST' && url.pathname === '/api/studio/schedules/test') {
