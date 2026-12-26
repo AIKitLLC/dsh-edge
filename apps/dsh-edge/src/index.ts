@@ -145,6 +145,16 @@ export default {
           return jsonResponse({ error: error instanceof Error ? error.message : 'Could not load Studio work item messages.' }, 502)
         }
       }
+      if (request.method === 'GET' && url.pathname === '/api/studio/tools/search') {
+        const query = url.searchParams.get('q')
+        if (query === null || query === '') return jsonResponse({ error: 'q is required.' }, 400)
+        try {
+          const pending = instanceStub.searchStudioOperations(query) as Promise<Record<string, unknown>>
+          return jsonResponse(await pending)
+        } catch (error) {
+          return jsonResponse({ error: error instanceof Error ? error.message : 'Could not search Studio operations.' }, 502)
+        }
+      }
       if (request.method === 'GET' && url.pathname === '/api/studio/project-chat-row-debug') {
         const projectId = url.searchParams.get('projectId')
         if (projectId === null || projectId === '') return jsonResponse({ error: 'projectId is required.' }, 400)

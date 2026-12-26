@@ -729,6 +729,14 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     return studioResultJson(result) as Record<string, unknown>
   }
 
+  /** Search the current Studio MCP operation catalog (used to discover thread message APIs). */
+  async searchStudioOperations(query: string): Promise<Record<string, unknown>> {
+    await this.requireStudioConnector()
+    if (query.trim() === '' || query.length > 200) throw new Error('Search query must be between 1 and 200 characters.')
+    const result = await this.sessions.callMcpTool('aikit-studio', 'studio_search', { query, limit: 20 })
+    return studioResultJson(result) as Record<string, unknown>
+  }
+
   /** List one folder of a GitHub repo linked to a Studio project (editor repository context). */
   async listStudioGitHubRepositoryTree(projectPublicId: string, owner: string, repo: string, path: string, ref?: string): Promise<Record<string, unknown>> {
     await this.requireStudioConnector()
