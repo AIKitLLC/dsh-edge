@@ -676,6 +676,15 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : { value }
   }
 
+  /** AI Kit Studio automations (Schedules) visible to the connected Studio account. */
+  async listStudioSchedules(): Promise<Record<string, unknown>> {
+    await this.requireStudioConnector()
+    const result = await this.sessions.callMcpTool('aikit-studio', 'studio_execute', {
+      tool: 'get_schedules_list', arguments: { query: { limit: 50, page: 1 } },
+    })
+    return studioResultJson(result) as Record<string, unknown>
+  }
+
   /** List one folder of a GitHub repo linked to a Studio project (editor repository context). */
   async listStudioGitHubRepositoryTree(projectPublicId: string, owner: string, repo: string, path: string, ref?: string): Promise<Record<string, unknown>> {
     await this.requireStudioConnector()

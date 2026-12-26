@@ -117,6 +117,14 @@ export default {
           return jsonResponse({ error: error instanceof Error ? error.message : 'Could not load Studio projects.' }, 502)
         }
       }
+      if (request.method === 'GET' && url.pathname === '/api/studio/schedules') {
+        try {
+          const pending = instanceStub.listStudioSchedules() as Promise<Record<string, unknown>>
+          return jsonResponse(await pending)
+        } catch (error) {
+          return jsonResponse({ error: error instanceof Error ? error.message : 'Could not load Studio automations.' }, 502)
+        }
+      }
       const studioChatsRoute = /^\/api\/studio\/projects\/([A-Za-z0-9_-]{1,80})\/chats$/u.exec(url.pathname)
       if (request.method === 'GET' && studioChatsRoute !== null) {
         try {
