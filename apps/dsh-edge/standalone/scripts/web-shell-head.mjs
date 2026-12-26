@@ -74,6 +74,44 @@ export const WEB_SHELL_HEAD_SCRIPT = `(() => {
     }
     return response
   }
+  const startSelectedStudioAgentChat = () => {
+    const selected = globalThis.__DSH_STUDIO_NEW_CHAT_AGENT__
+    if (!selected || !selected.agentId || !selected.projectId) return false
+    if (globalThis.__DSH_STUDIO_NEW_CHAT_BUSY__) return true
+    globalThis.__DSH_STUDIO_NEW_CHAT_BUSY__ = true
+    window.fetch('/api/studio/new-chat', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        projectId: selected.projectId,
+        title: 'Chat with ' + selected.agentName,
+        personal: false,
+        agentId: selected.agentId,
+      }),
+    }).then(async response => {
+      const payload = await response.json().catch(() => ({}))
+      if (!response.ok || typeof payload.sessionId !== 'string') {
+        throw new Error(payload.error || 'Could not create Studio chat.')
+      }
+      window.location.href = '/?session=' + encodeURIComponent(payload.sessionId)
+    }).catch(error => {
+      globalThis.__DSH_STUDIO_NEW_CHAT_BUSY__ = false
+      window.alert(error instanceof Error ? error.message : 'Could not create Studio chat.')
+    })
+    return true
+  }
+  if (typeof document !== 'undefined') {
+    document.addEventListener('click', event => {
+      const target = event.target instanceof Element ? event.target.closest('button[aria-label]') : null
+      if (target === null) return
+      const label = target.getAttribute('aria-label') || ''
+      if (!/^new session/i.test(label)) return
+      if (!startSelectedStudioAgentChat()) return
+      event.preventDefault()
+      event.stopImmediatePropagation()
+    }, true)
+  }
 })()`
 
 /** Regex the standalone verifier uses to prove the assembled shell declares host ownership. */
